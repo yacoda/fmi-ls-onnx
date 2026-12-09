@@ -26,6 +26,29 @@
         </xs:annotation>
         <xs:complexType>
             <xs:sequence>
+                <xs:element name="Dimensions" minOccurs="0">
+                    <xs:complexType>
+                        <xs:sequence>
+                            <xs:element name="Dimension" minOccurs="0" maxOccurs="unbounded">
+                                <xs:annotation>
+                                    <xs:documentation xml:lang="en">A symbolic dimension of the graph, whose size is the value of a structural parameter.</xs:documentation>
+                                </xs:annotation>
+                                <xs:complexType>
+                                    <xs:attribute name="name" type="xs:string" use="required">
+                                        <xs:annotation>
+                                            <xs:documentation xml:lang="en">The dim_param of the dimension in model.onnx.</xs:documentation>
+                                        </xs:annotation>
+                                    </xs:attribute>
+                                    <xs:attribute name="valueReference" type="xs:unsignedInt" use="required"/>
+                                </xs:complexType>
+                            </xs:element>
+                        </xs:sequence>
+                    </xs:complexType>
+                    <xs:unique name="DimensionName">
+                        <xs:selector xpath="Dimension"/>
+                        <xs:field xpath="@name"/>
+                    </xs:unique>
+                </xs:element>
                 <xs:element name="Inputs">
                     <xs:complexType>
                         <xs:choice minOccurs="0" maxOccurs="unbounded">
@@ -55,6 +78,11 @@
                                             <xs:documentation xml:lang="en">The graph output that is the delay time.</xs:documentation>
                                         </xs:annotation>
                                     </xs:attribute>
+                                    <xs:attribute name="delayMax" type="xs:string">
+                                        <xs:annotation>
+                                            <xs:documentation xml:lang="en">The graph output that is the largest delay time.</xs:documentation>
+                                        </xs:annotation>
+                                    </xs:attribute>
                                 </xs:complexType>
                             </xs:element>
                         </xs:choice>
@@ -71,14 +99,19 @@
                 <xs:element name="Outputs">
                     <xs:complexType>
                         <xs:choice minOccurs="0" maxOccurs="unbounded">
-                            <xs:element name="Residual" type="Tensor">
+                            <xs:element name="Residual" type="ResidualTensor">
                                 <xs:annotation>
                                     <xs:documentation xml:lang="en">A graph output that is a residual of the DAE.</xs:documentation>
                                 </xs:annotation>
                             </xs:element>
-                            <xs:element name="InitialResidual" type="Tensor">
+                            <xs:element name="InitialResidual" type="ResidualTensor">
                                 <xs:annotation>
                                     <xs:documentation xml:lang="en">A graph output that is a residual of an initial equation.</xs:documentation>
+                                </xs:annotation>
+                            </xs:element>
+                            <xs:element name="Value" type="TensorOfVariable">
+                                <xs:annotation>
+                                    <xs:documentation xml:lang="en">A graph output that is the value of a calculated parameter.</xs:documentation>
                                 </xs:annotation>
                             </xs:element>
                             <xs:element name="Start" type="TensorOfVariable"/>
@@ -107,6 +140,18 @@
                     <xs:unique name="OutputTensor">
                         <xs:selector xpath="*"/>
                         <xs:field xpath="@tensor"/>
+                    </xs:unique>
+                    <xs:unique name="ValueValueReference">
+                        <xs:selector xpath="Value"/>
+                        <xs:field xpath="@valueReference"/>
+                    </xs:unique>
+                    <xs:unique name="ResidualSolvedFor">
+                        <xs:selector xpath="Residual"/>
+                        <xs:field xpath="@solvedFor"/>
+                    </xs:unique>
+                    <xs:unique name="InitialResidualSolvedFor">
+                        <xs:selector xpath="InitialResidual"/>
+                        <xs:field xpath="@solvedFor"/>
                     </xs:unique>
                     <xs:unique name="StartValueReference">
                         <xs:selector xpath="Start"/>
@@ -140,6 +185,18 @@
                 <xs:documentation xml:lang="en">The name of the graph input or output in model.onnx.</xs:documentation>
             </xs:annotation>
         </xs:attribute>
+    </xs:complexType>
+
+    <xs:complexType name="ResidualTensor">
+        <xs:complexContent>
+            <xs:extension base="Tensor">
+                <xs:attribute name="solvedFor" type="xs:unsignedInt">
+                    <xs:annotation>
+                        <xs:documentation xml:lang="en">The value reference of the variable for which the residual is solved: the residual is the variable minus an expression without it.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+            </xs:extension>
+        </xs:complexContent>
     </xs:complexType>
 
     <xs:complexType name="TensorOfVariable">
