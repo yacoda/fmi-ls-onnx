@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fmiModelDescription fmiVersion="3.0" modelName="Tank" instantiationToken="{00000000-0000-0000-0000-000000000000}" description="A tank with an outflow through a square root, a level limit that depends on a parameter and an inflow input" generationTool="MTKLsOnnx 0.1.0, adapted by hand" variableNamingConvention="structured">
+    <ModelExchange modelIdentifier="Tank"/>
+    <ModelVariables>
+        <Float64 name="A" valueReference="1" description="Surface area" causality="parameter" variability="tunable" initial="exact" start="2.0"/>
+        <Float64 name="hmax" valueReference="2" description="Highest level, 2*A" causality="calculatedParameter" variability="tunable" initial="calculated"/>
+        <Float64 name="k" valueReference="3" description="Outflow coefficient" causality="parameter" variability="tunable" initial="exact" start="0.5"/>
+        <Float64 name="hb" valueReference="4" description="Level of the outlet" causality="parameter" variability="tunable" initial="exact" start="0.1"/>
+        <Float64 name="h" valueReference="5" description="Level" causality="local" variability="continuous" initial="exact" start="1.0" min="0.0"/>
+        <Float64 name="u" valueReference="6" description="Inflow" causality="input" variability="continuous" start="0.0"/>
+        <Float64 name="q" valueReference="7" description="Outflow" causality="local" variability="continuous"/>
+        <Float64 name="der(h)" valueReference="8" causality="local" variability="continuous" derivative="5"/>
+    </ModelVariables>
+    <ModelStructure>
+        <ContinuousStateDerivative valueReference="8"/>
+    </ModelStructure>
+</fmiModelDescription>

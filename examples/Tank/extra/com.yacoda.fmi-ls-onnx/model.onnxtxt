@@ -1,0 +1,28 @@
+<
+   ir_version: 8,
+   opset_import: ["" : 18],
+   producer_name: "MTKLsOnnx",
+   producer_version: "0.1.0",
+   model_version: 1,
+   doc_string: "Symbolic representation of Tank"
+>
+"Tank" (double "A", double "hmax", double "k", double "hb", double "h", double "u", double "q", double "der(h)") => (double "eq[0]", double "eq[1]", double "start[1]", double "max[4]")
+<double "const_-1.0" = {-1.0}, double "const_0.0" = {0.0}, double "const_2.0" = {2.0}>
+{
+   "n1" = Mul ("const_-1.0", "u")
+   "n2" = Mul ("der(h)", "A")
+   "n3" = Add ("n1", "n2")
+   "n4" = Add ("n3", "q")
+   "n5" = Mul ("const_-1.0", "k")
+   "n6" = Mul ("const_-1.0", "hb")
+   "n7" = Add ("n6", "h")
+   "n8" = Max ("n7", "const_0.0")
+   "n9" = Sqrt ("n8")
+   "n10" = Mul ("n5", "n9")
+   "n11" = Add ("n10", "q")
+   "n12" = Mul ("const_2.0", "A")
+   "eq[0]" = Identity ("n4")
+   "eq[1]" = Identity ("n11")
+   "start[1]" = Identity ("n12")
+   "max[4]" = Identity ("hmax")
+}

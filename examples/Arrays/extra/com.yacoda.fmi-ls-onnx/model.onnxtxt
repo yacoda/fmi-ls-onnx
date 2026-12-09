@@ -1,0 +1,25 @@
+<
+   ir_version: 8,
+   opset_import: ["" : 18],
+   producer_name: "MTKLsOnnx",
+   producer_version: "0.1.0",
+   model_version: 1,
+   doc_string: "Symbolic representation of Arrays"
+>
+"Arrays" (double[2,2] "A", double[2] "b", double[2] "x", double "u", double "y", double[2] "der(x)") => (double[2] "eq[0]", double "eq[1]", double[2] "nominal[2]")
+<double "const_-1.0" = {-1.0}, double "const_2.0" = {2.0}>
+{
+   "n1" = Mul ("const_-1.0", "A")
+   "n2" = MatMul ("n1", "x")
+   "n3" = Mul ("const_-1.0", "u")
+   "n4" = Mul ("n3", "b")
+   "n5" = Add ("n2", "der(x)")
+   "n6" = Add ("n5", "n4")
+   "n7" = Pow ("x", "const_2.0")
+   "n8" = ReduceSum <keepdims = 0> ("n7")
+   "n9" = Mul ("const_-1.0", "n8")
+   "n10" = Add ("y", "n9")
+   "eq[0]" = Identity ("n6")
+   "eq[1]" = Identity ("n10")
+   "nominal[2]" = Identity ("b")
+}

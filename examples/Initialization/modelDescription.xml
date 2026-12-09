@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fmiModelDescription fmiVersion="3.0" modelName="Initialization" instantiationToken="{00000000-0000-0000-0000-000000000000}" description="Initial conditions of every kind: a number, an expression of parameters, a guess, an initial equation" generationTool="MTKLsOnnx 0.1.0, adapted by hand" variableNamingConvention="structured">
+    <ModelExchange modelIdentifier="Initialization"/>
+    <ModelVariables>
+        <Float64 name="k" valueReference="1" causality="parameter" variability="tunable" initial="exact" start="2.0"/>
+        <Float64 name="c" valueReference="2" causality="parameter" variability="tunable" initial="exact" start="0.3"/>
+        <Float64 name="p2" valueReference="3" description="3*k" causality="calculatedParameter" variability="tunable" initial="calculated"/>
+        <Float64 name="x" valueReference="4" description="Starts at 1.5" causality="local" variability="continuous" initial="exact" start="1.5"/>
+        <Float64 name="y" valueReference="5" description="Starts at 2*k + c" causality="local" variability="continuous" initial="calculated"/>
+        <Float64 name="q" valueReference="6" description="Starts at x/2 + p2, an initial equation" causality="local" variability="continuous" initial="calculated"/>
+        <Float64 name="z" valueReference="7" description="Algebraic variable with the guess 0.4" causality="local" variability="continuous" initial="approx" start="0.4"/>
+        <Float64 name="der(x)" valueReference="8" causality="local" variability="continuous" derivative="4"/>
+        <Float64 name="der(y)" valueReference="9" causality="local" variability="continuous" derivative="5"/>
+        <Float64 name="der(q)" valueReference="10" causality="local" variability="continuous" derivative="6"/>
+    </ModelVariables>
+    <ModelStructure>
+        <ContinuousStateDerivative valueReference="8"/>
+        <ContinuousStateDerivative valueReference="9"/>
+        <ContinuousStateDerivative valueReference="10"/>
+    </ModelStructure>
+</fmiModelDescription>

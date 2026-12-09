@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:fmi-ls="http://fmi-standard.org/fmi-ls-manifest"
+    elementFormDefault="qualified">
+
+    <xs:annotation>
+        <xs:documentation>
+            Copyright (C) 2026 Yacoda.
+            All rights reserved.
+
+            This file is licensed by the copyright holders under the 2-Clause BSD License
+            (https://opensource.org/licenses/BSD-2-Clause), see LICENSE.txt.
+        </xs:documentation>
+    </xs:annotation>
+
+    <xs:import namespace="http://fmi-standard.org/fmi-ls-manifest"
+        schemaLocation="https://raw.githubusercontent.com/modelica/fmi-standard/v3.0.2/schema/fmi3LayeredStandardManifest.xsd"/>
+
+    <xs:element name="fmiLayeredStandardManifest">
+        <xs:annotation>
+            <xs:documentation xml:lang="en">
+                Binds the inputs and outputs of the ONNX graph in model.onnx, in the same
+                directory, to the variables of the modelDescription.xml.
+            </xs:documentation>
+        </xs:annotation>
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="Inputs">
+                    <xs:complexType>
+                        <xs:choice minOccurs="0" maxOccurs="unbounded">
+                            <xs:element name="Time" type="Tensor">
+                                <xs:annotation>
+                                    <xs:documentation xml:lang="en">The graph input that is the independent variable.</xs:documentation>
+                                </xs:annotation>
+                            </xs:element>
+                            <xs:element name="Variable" type="TensorOfVariable">
+                                <xs:annotation>
+                                    <xs:documentation xml:lang="en">A graph input that is a variable of the modelDescription.xml.</xs:documentation>
+                                </xs:annotation>
+                            </xs:element>
+                            <xs:element name="Delay">
+                                <xs:annotation>
+                                    <xs:documentation xml:lang="en">A graph input that is the value of an expression at an earlier time.</xs:documentation>
+                                </xs:annotation>
+                                <xs:complexType>
+                                    <xs:attribute name="tensor" type="xs:string" use="required"/>
+                                    <xs:attribute name="expression" type="xs:string" use="required">
+                                        <xs:annotation>
+                                            <xs:documentation xml:lang="en">The graph output that is the delayed expression.</xs:documentation>
+                                        </xs:annotation>
+                                    </xs:attribute>
+                                    <xs:attribute name="delayTime" type="xs:string" use="required">
+                                        <xs:annotation>
+                                            <xs:documentation xml:lang="en">The graph output that is the delay time.</xs:documentation>
+                                        </xs:annotation>
+                                    </xs:attribute>
+                                </xs:complexType>
+                            </xs:element>
+                        </xs:choice>
+                    </xs:complexType>
+                    <xs:unique name="InputTensor">
+                        <xs:selector xpath="*"/>
+                        <xs:field xpath="@tensor"/>
+                    </xs:unique>
+                    <xs:unique name="InputValueReference">
+                        <xs:selector xpath="Variable"/>
+                        <xs:field xpath="@valueReference"/>
+                    </xs:unique>
+                </xs:element>
+                <xs:element name="Outputs">
+                    <xs:complexType>
+                        <xs:choice minOccurs="0" maxOccurs="unbounded">
+                            <xs:element name="Residual" type="Tensor">
+                                <xs:annotation>
+                                    <xs:documentation xml:lang="en">A graph output that is a residual of the DAE.</xs:documentation>
+                                </xs:annotation>
+                            </xs:element>
+                            <xs:element name="InitialResidual" type="Tensor">
+                                <xs:annotation>
+                                    <xs:documentation xml:lang="en">A graph output that is a residual of an initial equation.</xs:documentation>
+                                </xs:annotation>
+                            </xs:element>
+                            <xs:element name="Start" type="TensorOfVariable"/>
+                            <xs:element name="Min" type="TensorOfVariable"/>
+                            <xs:element name="Max" type="TensorOfVariable"/>
+                            <xs:element name="Nominal" type="TensorOfVariable"/>
+                            <xs:element name="Assertion">
+                                <xs:annotation>
+                                    <xs:documentation xml:lang="en">A Boolean graph output that is true where the model is valid.</xs:documentation>
+                                </xs:annotation>
+                                <xs:complexType>
+                                    <xs:attribute name="tensor" type="xs:string" use="required"/>
+                                    <xs:attribute name="level" default="error">
+                                        <xs:simpleType>
+                                            <xs:restriction base="xs:normalizedString">
+                                                <xs:enumeration value="error"/>
+                                                <xs:enumeration value="warning"/>
+                                            </xs:restriction>
+                                        </xs:simpleType>
+                                    </xs:attribute>
+                                    <xs:attribute name="message" type="xs:string"/>
+                                </xs:complexType>
+                            </xs:element>
+                        </xs:choice>
+                    </xs:complexType>
+                    <xs:unique name="OutputTensor">
+                        <xs:selector xpath="*"/>
+                        <xs:field xpath="@tensor"/>
+                    </xs:unique>
+                    <xs:unique name="StartValueReference">
+                        <xs:selector xpath="Start"/>
+                        <xs:field xpath="@valueReference"/>
+                    </xs:unique>
+                    <xs:unique name="MinValueReference">
+                        <xs:selector xpath="Min"/>
+                        <xs:field xpath="@valueReference"/>
+                    </xs:unique>
+                    <xs:unique name="MaxValueReference">
+                        <xs:selector xpath="Max"/>
+                        <xs:field xpath="@valueReference"/>
+                    </xs:unique>
+                    <xs:unique name="NominalValueReference">
+                        <xs:selector xpath="Nominal"/>
+                        <xs:field xpath="@valueReference"/>
+                    </xs:unique>
+                </xs:element>
+            </xs:sequence>
+            <xs:attribute ref="fmi-ls:fmi-ls-name" use="required"
+                fixed="com.yacoda.fmi-ls-onnx"/>
+            <xs:attribute ref="fmi-ls:fmi-ls-version" use="required"/>
+            <xs:attribute ref="fmi-ls:fmi-ls-description" use="required"
+                fixed="Layered standard for ONNX-serialized symbolic expressions in FMU"/>
+        </xs:complexType>
+    </xs:element>
+
+    <xs:complexType name="Tensor">
+        <xs:attribute name="tensor" type="xs:string" use="required">
+            <xs:annotation>
+                <xs:documentation xml:lang="en">The name of the graph input or output in model.onnx.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+    </xs:complexType>
+
+    <xs:complexType name="TensorOfVariable">
+        <xs:complexContent>
+            <xs:extension base="Tensor">
+                <xs:attribute name="valueReference" type="xs:unsignedInt" use="required">
+                    <xs:annotation>
+                        <xs:documentation xml:lang="en">The value reference of the variable in the modelDescription.xml.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+            </xs:extension>
+        </xs:complexContent>
+    </xs:complexType>
+</xs:schema>

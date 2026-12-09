@@ -1,0 +1,73 @@
+name: Build and test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  validate-xml:
+    name: Validate XML against XSD
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Install xmllint
+        run: sudo apt-get install -y --no-install-recommends libxml2-utils
+
+      - name: Download FMI 3.0 schemas
+        run: |
+          mkdir fmi3-schema
+          for f in fmi3Annotation fmi3AttributeGroups fmi3BuildDescription fmi3InterfaceType \
+                   fmi3LayeredStandardManifest fmi3ModelDescription fmi3Terminal \
+                   fmi3TerminalsAndIcons fmi3Type fmi3Unit fmi3Variable fmi3VariableDependency; do
+            curl -sSfL "https://raw.githubusercontent.com/modelica/fmi-standard/v3.0.2/schema/${f}.xsd" \
+              -o "fmi3-schema/${f}.xsd"
+          done
+
+      - name: Validate manifest files
+        run: find examples -name "fmi-ls-manifest.xml" | xargs xmllint --noout --schema schema/fmi3LayeredStandardOnnxManifest.xsd --path fmi3-schema
+
+      - name: Validate modelDescription.xml files
+        run: find examples -name "modelDescription.xml" | xargs xmllint --noout --schema fmi3-schema/fmi3ModelDescription.xsd
+
+  examples:
+    name: Check the examples
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.x'
+
+      - name: Install the Python packages
+        run: pip install onnx numpy pytest
+
+      - name: The ONNX models are those of their text
+        run: python3 tools/onnxtxt_to_onnx.py --check examples
+
+      - name: Check the rules of the layered standard
+        run: python3 tools/check_ls_onnx.py examples/*
+
+      - name: Test the checker
+        run: pytest .ci/test_checker.py -v
+
+  specification:
+    name: Build specification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Build HTML
+        run: |
+          mkdir -p build/docs
+          docker run --rm -u $(id -u):$(id -g) -v $PWD:/documents/ asciidoctor/docker-asciidoctor \
+            asciidoctor --destination-dir /documents/build/docs --failure-level WARN --verbose docs/index.adoc
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: specification
+          path: build/docs
+          if-no-files-found: error

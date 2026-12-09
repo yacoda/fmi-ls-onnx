@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fmiModelDescription fmiVersion="3.0" modelName="DelayedFeedback" instantiationToken="{00000000-0000-0000-0000-000000000000}" description="A delayed feedback driven by a function of time" generationTool="written by hand" variableNamingConvention="structured">
+    <ModelExchange modelIdentifier="DelayedFeedback"/>
+    <ModelVariables>
+        <Float64 name="time" valueReference="0" causality="independent" variability="continuous"/>
+        <Float64 name="k" valueReference="1" description="Feedback gain" causality="parameter" variability="tunable" initial="exact" start="1.5"/>
+        <Float64 name="tau" valueReference="2" description="Delay" causality="parameter" variability="fixed" initial="exact" start="0.5" min="0.0"/>
+        <Float64 name="x" valueReference="3" causality="local" variability="continuous" initial="exact" start="1.0"/>
+        <Float64 name="y" valueReference="4" causality="output" variability="continuous"/>
+        <Float64 name="der(x)" valueReference="5" causality="local" variability="continuous" derivative="3"/>
+    </ModelVariables>
+    <ModelStructure>
+        <Output valueReference="4"/>
+        <ContinuousStateDerivative valueReference="5"/>
+    </ModelStructure>
+</fmiModelDescription>

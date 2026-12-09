@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fmiModelDescription fmiVersion="3.0" modelName="Arrays" instantiationToken="{00000000-0000-0000-0000-000000000000}" description="A linear system der(x) = A*x + b*u written with arrays, and a nominal value per element" generationTool="MTKLsOnnx 0.1.0, adapted by hand" variableNamingConvention="structured">
+    <ModelExchange modelIdentifier="Arrays"/>
+    <ModelVariables>
+        <Float64 name="A" valueReference="1" causality="parameter" variability="tunable" initial="exact" start="-1.0 0.5 -0.3 -2.0">
+            <Dimension start="2"/>
+            <Dimension start="2"/>
+        </Float64>
+        <Float64 name="b" valueReference="2" causality="parameter" variability="tunable" initial="exact" start="1.0 0.2">
+            <Dimension start="2"/>
+        </Float64>
+        <Float64 name="x" valueReference="3" description="State, with nominal = b" causality="local" variability="continuous" initial="exact" start="0.4 -0.1">
+            <Dimension start="2"/>
+        </Float64>
+        <Float64 name="u" valueReference="4" causality="input" variability="continuous" start="0.0"/>
+        <Float64 name="y" valueReference="5" causality="output" variability="continuous"/>
+        <Float64 name="der(x)" valueReference="6" causality="local" variability="continuous" derivative="3">
+            <Dimension start="2"/>
+        </Float64>
+    </ModelVariables>
+    <ModelStructure>
+        <Output valueReference="5"/>
+        <ContinuousStateDerivative valueReference="6"/>
+    </ModelStructure>
+</fmiModelDescription>

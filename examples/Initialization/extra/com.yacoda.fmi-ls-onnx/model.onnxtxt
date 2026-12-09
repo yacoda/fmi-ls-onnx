@@ -1,0 +1,44 @@
+<
+   ir_version: 8,
+   opset_import: ["" : 18],
+   producer_name: "MTKLsOnnx",
+   producer_version: "0.1.0",
+   model_version: 1,
+   doc_string: "Symbolic representation of Initialization"
+>
+"Initialization" (double "k", double "c", double "p2", double "x", double "y", double "q", double "z", double "der(x)", double "der(y)", double "der(q)") => (double "eq[0]", double "eq[1]", double "eq[2]", double "eq[3]", double "init_eq[0]", double "init_eq[1]", double "start[2]", double "start[4]")
+<double "const_-1.0" = {-1.0}, double "const_-2.0" = {-2.0}, double "const_2.0" = {2.0}, double "const_3.0" = {3.0}>
+{
+   "n1" = Mul ("k", "x")
+   "n2" = Mul ("const_-1.0", "y")
+   "n3" = Add ("n1", "n2")
+   "n4" = Add ("n3", "der(x)")
+   "n5" = Mul ("c", "y")
+   "n6" = Add ("n5", "der(y)")
+   "n7" = Mul ("const_-1.0", "p2")
+   "n8" = Add ("n7", "der(q)")
+   "n9" = Add ("n8", "q")
+   "n10" = Pow ("z", "const_3.0")
+   "n11" = Mul ("const_-1.0", "x")
+   "n12" = Add ("n10", "n11")
+   "n13" = Add ("n12", "z")
+   "n14" = Div ("x", "const_2.0")
+   "n15" = Mul ("const_-1.0", "n14")
+   "n16" = Add ("n7", "q")
+   "n17" = Add ("n16", "n15")
+   "n18" = Mul ("const_-1.0", "c")
+   "n19" = Mul ("const_-2.0", "k")
+   "n20" = Add ("n18", "y")
+   "n21" = Add ("n20", "n19")
+   "n22" = Mul ("const_3.0", "k")
+   "n23" = Mul ("const_2.0", "k")
+   "n24" = Add ("c", "n23")
+   "eq[0]" = Identity ("n4")
+   "eq[1]" = Identity ("n6")
+   "eq[2]" = Identity ("n9")
+   "eq[3]" = Identity ("n13")
+   "init_eq[0]" = Identity ("n17")
+   "init_eq[1]" = Identity ("n21")
+   "start[2]" = Identity ("n22")
+   "start[4]" = Identity ("n24")
+}

@@ -1,0 +1,12 @@
+# build artifacts
+build/
+
+# generated files
+*.html
+*.pdf
+
+__pycache__/
+.pytest_cache/
+.venv/
+.idea/
+.vscode/

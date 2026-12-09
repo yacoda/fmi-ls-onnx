@@ -1,0 +1,887 @@
+= FMI Layered Standard for the ONNX Serialization of Model Equations (fmi-ls-onnx)
+Joris Gillis
+:sectnums:
+:sectnumlevels: 3
+:toc: left
+:toc-title: Contents
+:toclevels: 2
+:idprefix:
+:idseparator: -
+:xrefstyle: short
+:source-highlighter: highlightjs
+:nofooter:
+:icons: font
+:stem: latexmath
+:fmi: https://fmi-standard.org/docs/3.0.2/
+:onnx: https://onnx.ai/onnx/
+:lsdae: https://github.com/modelica/fmi-ls-dae
+:paramattr: https://github.com/yacoda/fmi-ls-param-attr
+:ls-name: com.yacoda.fmi-ls-onnx
+:revnumber: 0.1.0
+
+[IMPORTANT]
+====
+This is a draft for discussion.
+It is not a product of the Modelica Association Project FMI and is not endorsed by it.
+Everything in it can change.
+The decisions that are still to be taken are listed in <<open-questions>>.
+====
+
+== Introduction
+
+=== The gap in FMI
+
+An FMU holds a model as compiled code.
+An importer can evaluate the model, and ask for directional derivatives if the FMU provides them, but it cannot see the equations.
+
+Importers that build a larger mathematical problem around the model need more than evaluations.
+An optimizer wants exact first and second derivatives, the sparsity of the equations, and the freedom to evaluate the equations at many time points at once.
+With the equations in symbolic form, such an importer derives all of this itself, with algorithmic differentiation.
+
+=== Intent
+
+With this layered standard an FMU carries the equations of its model as an {onnx}[ONNX] graph: a computational graph of standard operators on tensors, stored in one file.
+
+* The graph evaluates the residuals of a differential-algebraic system of equations (DAE), the residuals of the initial equations, and the attributes of variables that depend on parameters, see <<mathematical-description>>.
+* The inputs and outputs of the graph are bound to the variables of the `modelDescription.xml` by value reference, in the manifest of the layered standard, see <<manifest>>.
+* The graph uses a fixed, small set of ONNX operators without state, so that an importer can map it to its own expressions, see <<onnx-model>>.
+* The layered standard adds two files in the `extra` directory. It adds no functions to the FMI API and nothing to the `modelDescription.xml`. An importer that does not know this layered standard is not affected by it.
+* The FMU can be a complete FMI 3.0 FMU, which then offers the same model as code and as equations, or a <<symbolic-only-fmu,symbolic-only FMU>> without code.
+* The layered standard is not specific to a modeling language.
+
+=== Relation to FMI and to other layered standards
+
+Model Exchange::
+A Model Exchange FMU evaluates the model as an ordinary differential equation, stem:[\dot{x} = f(t, x, u, p)].
+The exporter has sorted and solved the equations, and the algebraic variables are hidden in the code.
+The graph of this layered standard gives the equations before that step, as residuals in all variables.
+{lsdae}[FMI-LS-DAE]::
+FMI-LS-DAE exposes the same kind of system, residuals in the states, their derivatives and the algebraic variables, through the FMI API of a compiled FMU.
+This layered standard gives the residuals as expressions.
+The two can be combined in one FMU.
+This layered standard does not require the DAE to have index 1.
+{paramattr}[fmi-ls-param-attr]::
+There, the value of a `min`, `max`, `nominal` or `start` that depends on parameters is held by a variable of a compiled FMU.
+Here it is an output of the graph, see <<attributes>>.
+The meaning of the attributes is the same in both.
+
+=== Conventions
+
+The words _shall_, _should_ and _may_ mark requirements, recommendations and permissions.
+Text in a NOTE is not normative.
+A _producer_ writes the files of this layered standard, an _importer_ reads them.
+
+The name of the layered standard is `{ls-name}`.
+Paths are relative to the root of the FMU.
+The rules hold for an FMU as a ZIP archive and for its extracted form, a directory with the same content.
+
+== Concepts
+
+[[files]]
+=== The files
+
+The layered standard consists of two files in the {fmi}#extra-directory[`extra` directory] of the FMU:
+
+----
+modelDescription.xml
+extra/com.yacoda.fmi-ls-onnx/fmi-ls-manifest.xml
+extra/com.yacoda.fmi-ls-onnx/model.onnx
+----
+
+`model.onnx` is the <<onnx-model,ONNX model>>, `fmi-ls-manifest.xml` the <<manifest,manifest>> that binds its inputs and outputs to the variables of the `modelDescription.xml`.
+An importer shall ignore other files in the directory.
+
+[NOTE]
+====
+FMI 3.0 allows this ({fmi}#extra-directory[section 2.5.1.4]):
+
+[quote]
+The ZIP archive may contain additional subdirectories within `extra/` that can be used to store additional data, e.g. for the implementation of layered standards.
+
+It also allows tools other than the creator of the FMU to add entries in `extra/`.
+A tool can therefore add the files of this layered standard to an existing FMU, if it knows the equations of the model.
+====
+
+[[mathematical-description]]
+=== Mathematical description
+
+The graph is a function without state.
+Its inputs are
+
+[cols="1,6",options="header"]
+|====
+|Symbol
+|Description
+
+|stem:[t]
+|The independent variable, time.
+
+|stem:[p]
+|The parameters: the bound variables with causality `parameter`, `structuralParameter` or `calculatedParameter`, or with variability `constant`.
+
+|stem:[u]
+|The inputs: the bound variables with causality `input`.
+
+|stem:[x]
+|The differentiated variables, or states: the variables of which a bound variable is the derivative.
+
+|stem:[\dot{x}]
+|The derivatives: the bound variables with the attribute `derivative`.
+
+|stem:[z]
+|The algebraic variables: all other bound variables.
+
+|stem:[d]
+|The delayed values, see <<delays>>.
+|====
+
+A _bound variable_ is a variable of the `modelDescription.xml` that the manifest binds to an input of the graph.
+A variable that is not bound does not occur in the equations, or the producer has substituted its value.
+
+The residual outputs of the graph, one after the other, form the vector function stem:[F].
+The model is the system of equations
+
+[stem]
+++++
+F(t, x, \dot{x}, z, u, p, d) = 0 .
+++++
+
+For given stem:[t], stem:[x], stem:[u], stem:[p] and stem:[d], the unknowns of the system are stem:[\dot{x}] and stem:[z].
+The number of elements of stem:[F] shall be the number of elements of stem:[\dot{x}] and stem:[z] together.
+
+* Only stem:[F = 0] has a meaning. The sign and the scale of a residual have none, and neither has the order of the residuals. A producer that starts from equations `lhs = rhs` should write the residual `lhs - rhs`.
+* The system need not have index 1, and the equations are not sorted or solved. A differentiated variable need not be a state of the Model Exchange interface of the same FMU, and the other way around.
+* A derivative can be differentiated in turn. A variable that is both a derivative and differentiated belongs to stem:[x].
+* A variable is an array or a scalar. An array variable is one input of the graph, a tensor with the dimensions of the variable, see <<element-order>>.
+
+[NOTE]
+====
+An importer that integrates the system treats stem:[\dot{x}] as the time derivative of stem:[x].
+An importer that discretizes the system, such as an optimizer with a collocation method, evaluates stem:[F] at many time points, with stem:[\dot{x}] a variable of its own.
+====
+
+[[initialization]]
+=== Initialization
+
+At the start time stem:[t_0] the differentiated variables are unknowns too.
+The initial values of stem:[x], stem:[\dot{x}] and stem:[z] satisfy
+
+. the system stem:[F = 0] at stem:[t_0],
+. the initial residuals: stem:[I(t_0, x, \dot{x}, z, u, p, d) = 0], where stem:[I] is formed by the initial residual outputs of the graph,
+. stem:[v = \mathit{start}] for each bound variable stem:[v] in stem:[x], stem:[\dot{x}] or stem:[z] with `initial="exact"`, where the start value is the literal of the `modelDescription.xml`.
+
+The start value of any other variable in stem:[x], stem:[\dot{x}] or stem:[z] is a guess for the solution.
+It is the literal of the `modelDescription.xml`, or a start output of the graph, see <<attributes>>.
+
+These equations need not determine the initial values.
+What an importer does with the remaining freedom is not defined here.
+
+[NOTE]
+====
+In Modelica terms: `x(start = 1, fixed = true)` is exported as `initial="exact"` with the literal `start="1"`.
+`x(start = x0, fixed = true)` with a parameter `x0` is exported as the initial residual `x - x0`, as an initial equation `x = x0` is.
+A start value with `fixed = false` is a guess.
+The value of `fixed` itself need not be exported.
+====
+
+[[attributes]]
+=== Attributes given by expressions
+
+In FMI 3.0 the `start`, `min`, `max` and `nominal` of a variable are literals in the `modelDescription.xml`.
+In a model they can depend on parameters.
+An _attribute output_ of the graph is the value of such an attribute of a variable.
+
+* An attribute output shall depend only on inputs of the graph that are parameters. It shall not depend on stem:[t], stem:[u], stem:[x], stem:[\dot{x}], stem:[z] or stem:[d].
+* An attribute output of an array variable is a tensor with the dimensions of the variable, with a value per element, or a scalar, whose value holds for all elements.
+* An attribute output takes priority over the literal of the same attribute in the `modelDescription.xml`. The literal should be the value of the attribute output for the start values of the parameters.
+* The meaning of `min`, `max` and `nominal` is that of FMI 3.0. The value of a nominal output shall be positive.
+
+A start output is allowed for a variable with `initial="approx"` or `initial="calculated"`, not for a variable with `initial="exact"` and not for an input.
+
+* For a variable with causality `calculatedParameter` the start output is the value of the parameter: stem:[p_c = g(p)]. A calculated parameter that is bound shall have a start output. The start outputs of calculated parameters shall not depend on each other in a cycle.
+* For any other variable the start output is the guess of <<initialization>>.
+
+[NOTE]
+====
+An importer evaluates the start outputs of the calculated parameters first, and uses the values as inputs for all other outputs.
+It does so again when a parameter changes.
+====
+
+[[delays]]
+=== Delays
+
+A _delay input_ stem:[d_i] of the graph is the value of an expression of the model at an earlier time.
+With it come two outputs of the graph, the _delayed expression_ stem:[e_i] and the _delay time_ stem:[\tau_i]:
+
+[stem]
+++++
+d_i(t) = e_i(\max(t - \tau_i(t), t_0)) ,
+++++
+
+where stem:[e_i(s)] is the value of the delayed expression for the solution at time stem:[s].
+The delay time is a scalar and shall not be negative.
+The delayed expression has the shape of the delay input.
+
+[NOTE]
+====
+This is `delay(expr, delayTime)` of Modelica.
+The importer keeps the history of stem:[e_i], or, in a discretization, relates the values at different time points.
+====
+
+[[assertions]]
+=== Assertions
+
+An _assertion output_ of the graph is a Boolean tensor that is `true` where the model is valid.
+An assertion has a level, `error` or `warning`, and can have a message for the user.
+An importer may ignore assertion outputs.
+
+=== What is not covered
+
+This version describes the continuous-time equations of a model.
+It has no events, no clocks, no `when`-equations and no values from before an event.
+A discrete-valued variable can be a bound variable, as an input or parameter, or as an unknown of the system, but the equations are then those between events.
+See <<open-questions>>.
+
+[[model-description]]
+== Model description
+
+The layered standard adds nothing to the `modelDescription.xml`.
+It uses the following of it.
+
+* A bound variable shall be of a floating point type, an integer type, an enumeration, or `Boolean`. Variables of type `String`, `Binary` and `Clock` cannot be bound.
+* The shape of a bound variable is given by its `<Dimension>` elements. The graph holds for the start values of the structural parameters: where a `<Dimension>` has a `valueReference`, the size is the start value of that structural parameter.
+* A derivative shall have the attribute `derivative` with the value reference of the variable of which it is the derivative, and the same dimensions as that variable.
+* A parameter whose value follows from other parameters shall have causality `calculatedParameter`, as FMI 3.0 requires: a variable with causality `parameter` has `initial="exact"`.
+* The independent variable need not be listed. If it is, it is not a bound variable: the time input of the graph is given by `<Time>` in the manifest.
+* The differentiated variables and the unknowns follow from the bound variables, as in <<mathematical-description>>, not from the `<ModelStructure>`.
+
+[[symbolic-only-fmu]]
+=== Symbolic-only FMU
+
+A _symbolic-only FMU_ has a `modelDescription.xml` and the files of this layered standard, and no `binaries` and no `sources` directory.
+An importer of this layered standard can use it, an importer that needs the FMI API cannot.
+
+* The `modelDescription.xml` shall be valid for the FMI 3.0 schema. The schema requires an interface type; a symbolic-only FMU has the element `<ModelExchange>`.
+* A `<ContinuousStateDerivative>` or `<Output>` of the `<ModelStructure>` should have no attribute `dependencies`. The attribute `dependencies=""` says that the unknown depends on no variable, which is wrong.
+
+[NOTE]
+====
+FMI 3.0 requires that an FMU following a layered standard ``must still be a compliant FMI 3.0 FMU'' ({fmi}#VersioningLayered[section 2.6]).
+A symbolic-only FMU has the structure of an FMU, but no implementation, so it does not meet this requirement.
+A complete FMU with the files of this layered standard does.
+====
+
+[[onnx-model]]
+== ONNX model
+
+The file `model.onnx` is an ONNX model, a `ModelProto` message in the binary protobuf format, as defined by the {onnx}repo-docs/IR.html[ONNX intermediate representation].
+
+=== Model
+
+* The model shall be valid ONNX: it passes the ONNX checker with shape inference (`onnx.checker.check_model(model, full_check=True)`).
+* The IR version shall be 8 or higher. A producer should use the lowest IR version that has what the model needs.
+* The model shall import version 18 of the default operator set, the domain `""`.
+* The model shall be contained in the one file: no tensor is stored as external data.
+* The model shall have no training information and no sparse initializers.
+* An initializer is a constant. An input of the graph shall have no initializer.
+
+[[data-types]]
+=== Data types
+
+[cols="2,2,5",options="header"]
+|====
+|ONNX data type
+|Where
+|Description
+
+|`DOUBLE`
+|inputs, outputs, inside the graph
+|Real numbers, in IEEE 754 double precision. Also the values of variables of integer and enumeration types.
+
+|`BOOL`
+|inputs, outputs, inside the graph
+|Boolean values.
+
+|`INT64`
+|inside the graph only
+|Indices, shapes, axes and loop counters.
+|====
+
+No other data type shall occur: not in an input or output of the graph, not in an initializer or a constant, and not as the target of a `Cast`.
+
+=== Inputs
+
+Each input of the graph is a tensor with a static shape: every dimension is a number.
+An input is one of
+
+[cols="2,2,5",options="header"]
+|====
+|Input
+|Type and shape
+|Description
+
+|time
+|`DOUBLE`, scalar
+|The independent variable stem:[t]. At most one. It is left out if no output depends on time.
+
+|variable
+|`DOUBLE`, or `BOOL` for a variable of type `Boolean`; the dimensions of the variable
+|A bound variable. A variable is bound to at most one input.
+
+|delay
+|`DOUBLE`, any shape
+|A delayed value, see <<delays>>.
+|====
+
+A scalar is a tensor of rank 0, with the shape `[]`, not a tensor with the shape `[1]`.
+
+=== Outputs
+
+Each output of the graph is a tensor with a static shape.
+The shape that the model declares for an output shall be the shape of the value.
+An output is one of
+
+[cols="2,2,5",options="header"]
+|====
+|Output
+|Type and shape
+|Description
+
+|residual
+|`DOUBLE`, any shape
+|Elements of stem:[F], see <<mathematical-description>>. An equation between arrays is one output.
+
+|initial residual
+|`DOUBLE`, any shape
+|Elements of stem:[I], see <<initialization>>.
+
+|start, min, max, nominal
+|the type of an input of the variable; the dimensions of the variable, or scalar
+|An attribute of a variable, see <<attributes>>. At most one output for each attribute of a variable.
+
+|delayed expression
+|`DOUBLE`, the shape of the delay input
+|See <<delays>>. One for each delay input.
+
+|delay time
+|`DOUBLE`, scalar
+|See <<delays>>. One for each delay input.
+
+|assertion
+|`BOOL`, any shape
+|See <<assertions>>.
+|====
+
+The vector stem:[F] is formed by the residual outputs in the order of the outputs of the graph, each with its elements in the order of <<element-order>>; stem:[I] likewise.
+
+[[element-order]]
+=== Element order
+
+The elements of a tensor are ordered as the elements of an FMI array: row-major, with the last index running fastest.
+The element stem:[(i_1, \ldots, i_n)] of the input of an array variable is the element of the variable at the same position, so that the serialized values of the variable in FMI are the tensor in ONNX's own flat order.
+
+[NOTE]
+====
+For the variable `A` with `<Dimension start="2"/><Dimension start="3"/>` the input is a tensor with the shape `[2, 3]`, and `start="1 2 3 4 5 6"` is the tensor `[[1, 2, 3], [4, 5, 6]]`.
+====
+
+[[operators]]
+=== Operators
+
+A node of the graph is an operator of the default domain from the following table, with the meaning of version 18 of the operator set, or a call of a <<local-functions,local function>>.
+
+[cols="2,7",options="header"]
+|====
+|Group
+|Operators
+
+|Arithmetic
+|`Add` `Sub` `Mul` `Div` `Neg` `Pow` `Abs` `Sign` `Sqrt` `Exp` `Log` `Floor` `Ceil` `Min` `Max`
+
+|Trigonometric and hyperbolic
+|`Sin` `Cos` `Tan` `Asin` `Acos` `Atan` `Sinh` `Cosh` `Tanh`
+
+|Comparison and logic
+|`Less` `LessOrEqual` `Greater` `GreaterOrEqual` `Equal` `And` `Or` `Not` `Where` `Cast`
+
+|Tensors
+|`Identity` `Constant` `Reshape` `Expand` `Squeeze` `Unsqueeze` `Concat` `Slice` `Gather` `GatherND` `ScatterND` `Tile` `Transpose` `Shape` `Range` `EyeLike` `Trilu`
+
+|Linear algebra and reductions
+|`MatMul` `ReduceSum` `ReduceProd` `ReduceMin` `ReduceMax`
+
+|Control flow
+|`If` `Loop` `Scan`
+|====
+
+All but the control flow operators form the _core_ operator set.
+The rules of ONNX hold for them, such as broadcasting for the elementwise operators.
+
+* The shapes of all tensors in the graph follow from the shapes of the inputs: no shape depends on the value of an input of the graph.
+* The number of iterations of a `Loop` or `Scan` shall not depend on the value of an input of the graph. The condition of an `If` can.
+* A `Cast` from `BOOL` to `DOUBLE` gives 0 for `false` and 1 for `true`.
+
+[NOTE]
+====
+The table holds the operators that the existing producers write and that the existing importer reads, see <<implementations>>.
+None of them has state or draws random numbers: the outputs of the graph depend on the inputs only, and evaluating twice gives the same values.
+====
+
+[[local-functions]]
+=== Local functions
+
+A function of the model, for example a function with an algorithm, can be a local function of the ONNX model: a `FunctionProto` in `ModelProto.functions`.
+
+* The domain of a local function shall not be the default domain and shall not start with `ai.onnx`.
+* A node with another domain than the default domain shall be a call of a local function of the same model.
+* The body of a local function follows the rules of <<operators>>, and imports version 18 of the default operator set.
+* A local function shall not call itself, directly or through other functions.
+
+=== Numbers
+
+* Arithmetic is that of IEEE 754 double precision. An operation outside its domain gives the value that ONNX defines, for example NaN for the square root of a negative number. A producer need not guard against it, and an importer shall not assume that the outputs are finite for all inputs.
+* A constant shall not be NaN. It can be infinite, for example for a limit.
+* In the `modelDescription.xml` an infinite value is `INF` or `-INF`, as XML Schema writes it.
+
+[[manifest]]
+== Layered standard manifest file
+
+The manifest announces the layered standard, and binds each input and output of the graph to its meaning.
+It shall be stored at the path `/extra/{ls-name}/fmi-ls-manifest.xml`.
+Its schema is `schema/fmi3LayeredStandardOnnxManifest.xsd`.
+
+[source,xml]
+----
+<fmiLayeredStandardManifest
+    xmlns:fmi-ls="http://fmi-standard.org/fmi-ls-manifest"
+    fmi-ls:fmi-ls-name="com.yacoda.fmi-ls-onnx"
+    fmi-ls:fmi-ls-version="0.1.0"
+    fmi-ls:fmi-ls-description="Layered standard for ONNX-serialized symbolic expressions in FMU">
+    <Inputs>
+        <Time tensor="time"/>
+        <Variable tensor="k" valueReference="1"/>
+        <Variable tensor="x" valueReference="3"/>
+        <Variable tensor="der(x)" valueReference="5"/>
+        <Delay tensor="__delay_0" expression="delay_expr[0]" delayTime="delay_time[0]"/>
+    </Inputs>
+    <Outputs>
+        <Residual tensor="eq[0]"/>
+        <InitialResidual tensor="init_eq[0]"/>
+        <Max tensor="max[2]" valueReference="3"/>
+    </Outputs>
+</fmiLayeredStandardManifest>
+----
+
+The root element is `<fmiLayeredStandardManifest>` with the attributes that FMI 3.0 defines for a manifest ({fmi}#VersioningLayered[section 2.6]):
+
+[cols="2,3,4",options="header"]
+|====
+|Attribute
+|Value
+|Description
+
+|`fmi-ls:fmi-ls-name`
+|`{ls-name}`
+|Name of the layered standard in reverse domain name notation.
+
+|`fmi-ls:fmi-ls-version`
+|`{revnumber}`
+|Version of the layered standard, the full semantic version, see <<versioning>>.
+
+|`fmi-ls:fmi-ls-description`
+|`Layered standard for ONNX-serialized symbolic expressions in FMU`
+|Brief description of the layered standard.
+|====
+
+The root element has the elements `<Inputs>` and `<Outputs>`, in this order.
+
+=== Inputs
+
+`<Inputs>` has one element for each input of the graph, in any order.
+The attribute `tensor` of each is the name of the input in the ONNX model.
+
+[cols="2,3,5",options="header"]
+|====
+|Element
+|Attributes
+|Description
+
+|`<Time>`
+|`tensor`
+|The time input. At most once.
+
+|`<Variable>`
+|`tensor`, `valueReference`
+|The input of the variable with this value reference in the `<ModelVariables>` of the `modelDescription.xml`. A value reference occurs at most once in `<Inputs>`.
+
+|`<Delay>`
+|`tensor`, `expression`, `delayTime`
+|A delay input. `expression` and `delayTime` are the names of the outputs of the graph that are its delayed expression and its delay time.
+|====
+
+=== Outputs
+
+`<Outputs>` has one element for each output of the graph that is not named by a `<Delay>`, in any order.
+The attribute `tensor` of each is the name of the output in the ONNX model.
+
+[cols="2,3,5",options="header"]
+|====
+|Element
+|Attributes
+|Description
+
+|`<Residual>`
+|`tensor`
+|A residual output.
+
+|`<InitialResidual>`
+|`tensor`
+|An initial residual output.
+
+|`<Start>`, `<Min>`, `<Max>`, `<Nominal>`
+|`tensor`, `valueReference`
+|The attribute output for this attribute of the variable with this value reference. The variable need not be a bound variable. Each element occurs at most once for a value reference.
+
+|`<Assertion>`
+|`tensor`, `level`, `message`
+|An assertion output. `level` is `error`, the default, or `warning`. `message` is optional.
+|====
+
+Each input and each output of the graph shall be named exactly once in the manifest.
+
+[[why-value-references]]
+=== Why value references
+
+A name of a tensor in the ONNX model identifies an input or output of the graph and nothing else.
+What the tensor means is said by the manifest, with the identifier that FMI uses for a variable, the value reference.
+
+[NOTE]
+====
+The <<legacy,legacy form>> binds by name: an input is the variable with the same name, and an output `max[4]` belongs to the fifth input of the graph.
+That is fragile.
+
+* A name has to survive two encodings unchanged, XML and protobuf, with quotes, brackets and escapes.
+* The reserved names, `time` and `__delay_0`, can clash with names of variables.
+* The position of an input changes when an input is added before it. One producer counted the positions without the time input, which shifted every attribute to the neighbour of its variable, without an error.
+* An attribute needs an input to point at, also for a variable that no equation uses.
+
+A value reference has none of these problems, and a wrong one is found by a check: the type and the dimensions of the variable have to fit the tensor.
+====
+
+[[compatibility-names]]
+=== Compatibility names
+
+Importers that were written before this specification read the names of the tensors, in the <<legacy,legacy form>>.
+In this version of the layered standard a producer shall therefore also follow the naming rules of <<names>>.
+The manifest and the names then say the same, and a tool turns an FMU of this layered standard into the legacy form by copying the directory.
+
+An importer shall take the binding from the manifest.
+
+[[legacy]]
+=== Legacy form
+
+Before this specification, the same graph was written under another directory name:
+
+----
+modelDescription.xml
+extra/org.lacemodelica.ls-onnx-serialization/fmi-ls-manifest.xml
+extra/org.lacemodelica.ls-onnx-serialization/model.onnx
+----
+
+The manifest of the legacy form has the name `org.lacemodelica.ls-onnx-serialization`, the version `1.0.0` and no content.
+The binding is given by the names of <<names>> alone.
+lacemodelica, the Rumoca target `ls-onnx` and the exporter for ModelingToolkit write this form, and CasADi's `DaeBuilder` reads it, see <<implementations>>.
+
+`org.lacemodelica.ls-onnx-serialization` is not a name of this layered standard, and a producer of this layered standard shall not write it.
+An importer may accept the legacy form: it then takes the binding from the names, and applies the other rules of this specification as far as the FMU follows them.
+If an FMU has both directories, an importer shall use `{ls-name}`.
+
+[[versioning]]
+== Versioning
+
+The layered standard uses semantic versioning.
+The attribute `fmi-ls:fmi-ls-version` holds the full version.
+
+* An importer shall refuse a manifest with a major version that it does not know. As long as the major version is 0, the same holds for the minor version.
+* From major version 1 on, a higher minor version can add elements and attributes to the manifest, operators to the table of <<operators>>, and kinds of inputs and outputs. An importer shall refuse a model that uses what it does not know, and shall not skip it.
+
+== Conformance
+
+[[conformance-producer]]
+=== Producer
+
+A producer conforms if every FMU that it writes
+
+. has the files of <<files>>, with a `modelDescription.xml` that is valid for the FMI 3.0 schema and a manifest that is valid for the schema of this layered standard,
+. has an ONNX model that follows <<onnx-model>>,
+. binds every input and output of the graph in the manifest, with types and shapes that fit the variables, and follows the naming rules of <<names>>,
+. describes the model: the residuals, initial residuals, attributes and delays have the meaning of <<mathematical-description>> to <<delays>> for the model that the producer exports.
+
+A producer shall refuse a model that it cannot express, and shall not leave out equations.
+
+[[conformance-importer]]
+=== Importer
+
+An importer conforms if it
+
+. reads the binding from the manifest, and finds the differentiated variables, derivatives, algebraic variables, inputs and parameters as in <<mathematical-description>>,
+. supports all operators of the core operator set, with the data types of <<data-types>>,
+. evaluates the outputs with the values that the ONNX reference implementation gives for the same inputs, up to rounding,
+. gives the outputs their meaning: residuals, initial residuals and the initial conditions of <<initialization>>, and attribute outputs with priority over the literals,
+. refuses, with a message, a model with an operator, a local function, a delay or another feature that it does not support.
+
+Support for the control flow operators and for local functions is optional.
+An importer that supports them conforms to the _full_ operator set.
+
+[[validation]]
+=== Validation
+
+An FMU is checked against this specification in these steps.
+The script `tools/check_ls_onnx.py` performs steps 2 to 9.
+
+. The `modelDescription.xml` is valid for the FMI 3.0 schema, and the manifest for `schema/fmi3LayeredStandardOnnxManifest.xsd`.
+. The three files exist. The manifest has the name of the layered standard and the version 0.1.
+. The ONNX model passes the ONNX checker with shape inference, and has the IR version, the operator set and the data types of <<onnx-model>>.
+. Every node, also in subgraphs and local functions, is an operator of the table of <<operators>> or a call of a local function of the model, without recursion.
+. Every input and output of the graph is named exactly once in the manifest, and every name in the manifest is an input or output of the graph.
+. Every value reference is a variable of the `modelDescription.xml` whose type and dimensions fit the tensor.
+. The attribute outputs depend on parameters only. Every bound calculated parameter has a start output, without cycles. The number of residual elements is the number of unknowns.
+. The names follow <<names>>.
+. The graph is evaluated with the ONNX reference implementation, at the start values of the `modelDescription.xml` and at random points. Every output has its declared type and shape, and the same value when evaluated again. At the start values no attribute output is NaN and every nominal output is positive.
+
+== Examples
+
+The directory `examples` holds four symbolic-only FMUs in extracted form.
+
+[cols="2,7",options="header"]
+|====
+|Example
+|What it shows
+
+|`Tank`
+|An input, a calculated parameter with its start output, a `max` that depends on a parameter.
+
+|`Initialization`
+|An initial value as a literal, an initial value that depends on parameters, an initial equation, a guess.
+
+|`Arrays`
+|Array variables and parameters, a matrix product, an equation between arrays, a nominal value per element.
+
+|`DelayedFeedback`
+|The time input and a delay.
+|====
+
+=== Tank
+
+[source,modelica]
+----
+model Tank
+  parameter Real A = 2.0 "Surface area";
+  parameter Real hmax = 2*A "Highest level";
+  parameter Real k = 0.5 "Outflow coefficient";
+  parameter Real hb = 0.1 "Level of the outlet";
+  input Real u "Inflow";
+  Real h(start = 1.0, fixed = true, min = 0.0, max = hmax) "Level";
+  Real q "Outflow";
+equation
+  A*der(h) = u - q;
+  q = k*sqrt(max(h - hb, 0.0));
+end Tank;
+----
+
+The variables of the `modelDescription.xml`:
+
+[source,xml]
+----
+<Float64 name="A" valueReference="1" causality="parameter" variability="tunable" initial="exact" start="2.0"/>
+<Float64 name="hmax" valueReference="2" causality="calculatedParameter" variability="tunable" initial="calculated"/>
+<Float64 name="k" valueReference="3" causality="parameter" variability="tunable" initial="exact" start="0.5"/>
+<Float64 name="hb" valueReference="4" causality="parameter" variability="tunable" initial="exact" start="0.1"/>
+<Float64 name="h" valueReference="5" causality="local" variability="continuous" initial="exact" start="1.0" min="0.0"/>
+<Float64 name="u" valueReference="6" causality="input" variability="continuous" start="0.0"/>
+<Float64 name="q" valueReference="7" causality="local" variability="continuous"/>
+<Float64 name="der(h)" valueReference="8" causality="local" variability="continuous" derivative="5"/>
+----
+
+The graph, in the textual syntax of ONNX:
+
+[source]
+----
+"Tank" (double "A", double "hmax", double "k", double "hb", double "h", double "u", double "q", double "der(h)")
+    => (double "eq[0]", double "eq[1]", double "start[1]", double "max[4]")
+<double "const_-1.0" = {-1.0}, double "const_0.0" = {0.0}, double "const_2.0" = {2.0}>
+{
+   "n1" = Mul ("const_-1.0", "u")
+   "n2" = Mul ("der(h)", "A")
+   "n3" = Add ("n1", "n2")
+   "n4" = Add ("n3", "q")
+   "n5" = Mul ("const_-1.0", "k")
+   "n6" = Mul ("const_-1.0", "hb")
+   "n7" = Add ("n6", "h")
+   "n8" = Max ("n7", "const_0.0")
+   "n9" = Sqrt ("n8")
+   "n10" = Mul ("n5", "n9")
+   "n11" = Add ("n10", "q")
+   "n12" = Mul ("const_2.0", "A")
+   "eq[0]" = Identity ("n4")
+   "eq[1]" = Identity ("n11")
+   "start[1]" = Identity ("n12")
+   "max[4]" = Identity ("hmax")
+}
+----
+
+The manifest:
+
+[source,xml]
+----
+<Inputs>
+    <Variable tensor="A" valueReference="1"/>
+    <Variable tensor="hmax" valueReference="2"/>
+    <Variable tensor="k" valueReference="3"/>
+    <Variable tensor="hb" valueReference="4"/>
+    <Variable tensor="h" valueReference="5"/>
+    <Variable tensor="u" valueReference="6"/>
+    <Variable tensor="q" valueReference="7"/>
+    <Variable tensor="der(h)" valueReference="8"/>
+</Inputs>
+<Outputs>
+    <Residual tensor="eq[0]"/>
+    <Residual tensor="eq[1]"/>
+    <Start tensor="start[1]" valueReference="2"/>
+    <Max tensor="max[4]" valueReference="5"/>
+</Outputs>
+----
+
+The importer reads from it:
+
+* `h` is differentiated, because `der(h)` has `derivative="5"`. The unknowns are `der(h)` and `q`, for two residuals.
+* `hmax` is a calculated parameter with the value `2*A`, the output `start[1]`.
+* The `max` of `h` is `hmax`, the output `max[4]`. For the start values of the parameters it is 4, and it follows `A`.
+* `h` has `initial="exact"`: its initial condition is `h = 1`. No initial residual is needed.
+
+[appendix]
+[[names]]
+== Names of the tensors
+
+These are the naming rules of <<compatibility-names>>.
+`N` and `k` are decimal numbers without leading zeros.
+
+[cols="2,2,5",options="header"]
+|====
+|Tensor
+|Name
+|Rule
+
+|time input
+|`time`
+|
+
+|input of a variable
+|the name of the variable
+|The attribute `name` in the `modelDescription.xml`, character for character.
+
+|delay input
+|`__delay_N`
+|Numbered 0, 1, ... in the order of the inputs of the graph.
+
+|residual
+|`eq[k]`
+|Numbered 0, 1, ... in the order of the outputs of the graph.
+
+|initial residual
+|`init_eq[k]`
+|Numbered 0, 1, ... in the order of the outputs of the graph.
+
+|attribute output
+|`start[N]`, `min[N]`, `max[N]`, `nominal[N]`
+|`N` is the position of the input of the variable among the inputs of the graph, counted from 0, the time input and the delay inputs included. The variable shall be a bound variable.
+
+|delayed expression, delay time
+|`delay_expr[N]`, `delay_time[N]`
+|For the delay input `__delay_N`.
+
+|assertion
+|`assert[k]`
+|Numbered 0, 1, ... in the order of the outputs of the graph.
+|====
+
+No variable that is bound shall have the name `time` or a name of the form `__delay_N`.
+
+An importer that takes the binding from the names reads a start output as in <<attributes>>: the value of a calculated parameter, the guess of any other variable.
+
+[appendix]
+[[implementations]]
+== Existing implementations
+
+This appendix is not normative.
+It lists the implementations of 2026-12 and where they differ from this specification.
+
+[cols="2,2,6",options="header"]
+|====
+|Implementation
+|Role
+|Description
+
+|https://github.com/yacoda/lacemodelica[lacemodelica]
+|producer
+|From Base Modelica. Writes control flow operators and local functions for algorithms.
+
+|Rumoca target `ls-onnx`
+|producer
+|From Modelica. Core operator set only: arrays and `for`-equations as tensor expressions.
+
+|MTKLsOnnx
+|producer
+|From ModelingToolkit systems. Core operator set only.
+
+|CasADi `DaeBuilder`
+|importer
+|Imports the folder as symbolic expressions. Full operator set.
+|====
+
+Differences of all three producers:
+
+. They write the <<legacy,legacy form>>: the directory `org.lacemodelica.ls-onnx-serialization`, with a manifest without `<Inputs>` and `<Outputs>`.
+. A parameter that follows from other parameters has causality `parameter` with `initial="calculated"`, which FMI 3.0 does not allow. This specification requires `calculatedParameter`.
+. `<ContinuousStateDerivative>` has `dependencies=""`.
+. The Modelica attribute `fixed` is written as an annotation of type `org.lacemodelica.modelica` on the variable. This specification does not use it, see <<initialization>>.
+. There are no binaries, see <<symbolic-only-fmu>>.
+
+Differences of lacemodelica, in the folders of its test suite:
+
+. Attribute outputs of a scalar variable are declared with the shape `[1]`, and outputs of equations between arrays with shapes that are not those of the values. Some models do not pass the ONNX checker with shape inference for this reason.
+. The derivative of an array state has no `<Dimension>` elements, or is missing in the `modelDescription.xml` while it is an input of the graph.
+. The start value of an array is written as a Modelica literal, `start="{1.0,2.0,3.0}"`, not as a list of numbers.
+. The derivative of an expression is a node `Der` of the domain `lacemodelica` that is not a function of the model.
+. A delay input is also a variable of the `modelDescription.xml`, with causality `local`.
+. An array whose size is a structural parameter can have a symbolic dimension in the graph.
+. The outputs carry `metadata_props`, among them the value reference of the variable of an attribute output. ONNX has this field from IR version 10, the models declare IR version 8.
+. A `while`-loop of an algorithm is a `Loop` whose number of iterations depends on values. The CasADi importer refuses it.
+. The message and the level of an assertion are in the `doc_string` of the output.
+
+Differences of the CasADi importer:
+
+. It reads the <<legacy,legacy form>> only: it looks for the directory `org.lacemodelica.ls-onnx-serialization`, does not read the manifest, and takes the binding from the names of <<names>>.
+. It ignores assertion outputs, and any output with a name that it does not know, without a message.
+. It reads the numbers of the `modelDescription.xml` in a way that does not accept `INF`, `-INF` and `NaN`: an infinite start value reads as 0.
+. With its option `explicit_equations` it recovers assignments `v = expression` from the form of a residual, which relies on the producer writing `lhs - rhs`. Without the option it uses the residuals as they are.
+. It does not use the annotation `org.lacemodelica.modelica`.
+
+[[open-questions]]
+== Open questions
+
+Each question has the options and the choice of this draft.
+
+. *Compatibility names.* (a) Required for producers, as in this draft: a copy of the directory under the legacy name is read by the existing importer, at the price of two descriptions that have to agree. (b) Recommended only. (c) Dropped: the names of tensors are free. _This draft:_ (a) for now, and (c) once the importers read the manifest.
+. *Where the binding is stored.* (a) In the manifest, as in this draft and as FMI-LS-DAE does for its residuals. The manifest lies next to the ONNX file that it describes, a tool can add both to an existing FMU without touching the `modelDescription.xml`, and a schema checks it. (b) In annotations on the variables of the `modelDescription.xml`, as fmi-ls-param-attr does. That fits attributes, which belong to one variable, but not residuals, the time input and delays, which belong to none. (c) In the `metadata_props` of the ONNX model, as lacemodelica started. That needs IR version 10 and an ONNX library to read it. _This draft:_ (a).
+. *Start outputs of calculated parameters.* A start output is the value of a calculated parameter, and the guess of any other variable. A separate element, for example `<Value>`, would say which. Or calculated parameters are not inputs of the graph at all: the producer substitutes their expressions. _This draft:_ one element, as the existing producers write it.
+. *Integer and enumeration variables.* `DOUBLE` in the graph, as the existing producers write them, or `INT64`. `INT64` is exact, but needs casts in every expression that mixes them with real numbers.
+. *Discrete variables and events.* Not covered. Options for a later version: outputs for event indicators, inputs for the values before an event, outputs for the updates at an event. The existing producers differ here: lacemodelica has written `BOOL` residuals for equations between Booleans, which this draft does not allow.
+. *The index of the DAE.* This draft does not restrict it. The alternatives are to require index 1, as FMI-LS-DAE does, or to state the index in the manifest. The producers export the equations as written, also with a higher index.
+. *Delays.* The third argument of `delay` in Modelica, the largest delay, is not carried. Should the manifest have it, for importers that allocate the history? Is the value before the start time the value at the start time, as in this draft and in Modelica?
+. *Assertions.* One producer writes them and the importer ignores them. Keep them, with level and message in the manifest, as in this draft, or leave them out for now.
+. *The operator set.* This draft fixes version 18 of the default operator set and lists the operators that are in use. Should an importer accept a range of versions? Should `Mod`, `Clip`, `Erf`, `Atan2` (not in ONNX) and others be added before a producer needs them? Should the derivative of an expression, lacemodelica's `Der`, be allowed, or shall the producer differentiate? _This draft:_ the producer differentiates.
+. *Symbolic-only FMUs.* Allowed in this draft, although such a folder is not a compliant FMI 3.0 FMU. The alternatives are to require a complete FMU, or to mark a symbolic-only FMU in the manifest.
+. *Combination with FMI-LS-DAE and fmi-ls-param-attr.* In an FMU that has both, a `<Residual>` could carry the value reference of the residual variable of FMI-LS-DAE, and an attribute output and an attribute variable of the same attribute have to agree. Not in this draft.
+. *Structural parameters.* The graph holds for the start values of the structural parameters. A graph with symbolic dimensions would hold for all, at the price of shapes that an importer cannot know in advance. _This draft:_ static shapes only.
+. *Assignments.* An importer that wants `v = expression` has to recognize it in a residual. The manifest could say for which variable a residual is solved. Not in this draft.
