@@ -3,7 +3,8 @@
 (extra/org.lacemodelica.ls-onnx-serialization, a manifest without content): a
 copy of model.onnx, and a manifest with the binding of the graph inputs and
 outputs to value references, derived from the tensor names (appendix A of the
-specification). The legacy directory is left as it is.
+specification). The legacy directory is left as it is. The result follows the
+specification only if the rest of the folder does: check it.
 
 Usage: make_manifest.py folder...
 """
@@ -17,7 +18,7 @@ import onnx
 from check_ls_onnx import (LEGACY_DIR, LS_DIR, binding_from_names, read_variables,
                            write_manifest)
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 status = 0
 for folder in map(Path, sys.argv[1:]):

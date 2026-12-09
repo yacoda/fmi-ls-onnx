@@ -2,14 +2,20 @@
 """Check an FMU, or an unpacked FMU folder, against the layered standard
 com.yacoda.fmi-ls-onnx (docs/index.adoc).
 
-Usage: check_ls_onnx.py [--names-only] [--no-evaluation] fmu-or-folder...
+Usage: check_ls_onnx.py [--legacy] [--no-evaluation] fmu-or-folder...
 
-  --names-only     the folder is in the legacy form, the directory
+  --legacy         the folder is in the legacy form, the directory
                    extra/org.lacemodelica.ls-onnx-serialization with a
                    manifest without content: derive the binding from the
                    tensor names (appendix A of the specification) and check
                    the rest
   --no-evaluation  do not evaluate the graph
+
+The graph is evaluated with the ONNX reference implementation, after the Der
+nodes are replaced by their expansion (expand_der.py, with its limits: a model
+with a Der that it cannot expand is not evaluated, with a warning). A graph with
+symbolic dimensions is evaluated for the start values of the structural
+parameters and for one other value of each.
 
 Exit status 1 if a rule is violated. Needs the Python packages onnx and numpy.
 """
@@ -24,9 +30,13 @@ import numpy as np
 import onnx
 import onnx.reference
 
+from expand_der import DerError, expand_der, has_der
+
 LS_NAME = "com.yacoda.fmi-ls-onnx"
-LS_VERSION = "0.1"
+LS_VERSION = "0.2"
 LS_DIR = "extra/" + LS_NAME
+LS_DOMAIN = LS_NAME
+LS_DOMAIN_VERSION = 1
 LEGACY_NAME = "org.lacemodelica.ls-onnx-serialization"
 LEGACY_DIR = "extra/" + LEGACY_NAME
 LS_NAMESPACE = "{http://fmi-standard.org/fmi-ls-manifest}"
@@ -50,18 +60,22 @@ CORE_OPERATORS = set("""
 CONTROL_FLOW_OPERATORS = {"If", "Loop", "Scan"}
 
 ATTRIBUTES = ("Start", "Min", "Max", "Nominal")
-INPUT_ELEMENTS = {"Time": {"tensor"}, "Variable": {"tensor", "valueReference"},
-                  "Delay": {"tensor", "expression", "delayTime"}}
-OUTPUT_ELEMENTS = {"Residual": {"tensor"}, "InitialResidual": {"tensor"},
-                   "Assertion": {"tensor", "level", "message"},
-                   **{a: {"tensor", "valueReference"} for a in ATTRIBUTES}}
-OPTIONAL_ATTRIBUTES = {"level", "message"}
+OF_VARIABLE = ("Value",) + ATTRIBUTES
+RESIDUALS = ("Residual", "InitialResidual")
+# element -> (required attributes, optional attributes)
+INPUT_ELEMENTS = {"Time": ({"tensor"}, set()),
+                  "Variable": ({"tensor", "valueReference"}, set()),
+                  "Delay": ({"tensor", "expression", "delayTime"}, {"delayMax"})}
+OUTPUT_ELEMENTS = {"Residual": ({"tensor"}, {"solvedFor"}),
+                   "InitialResidual": ({"tensor"}, {"solvedFor"}),
+                   "Assertion": ({"tensor"}, {"level", "message"}),
+                   **{a: ({"tensor", "valueReference"}, set()) for a in OF_VARIABLE}}
 
 
 # The model description
 
 class Variable:
-    def __init__(self, element, variables_by_vr=None):
+    def __init__(self, element):
         self.element = element
         self.type = element.tag
         self.name = element.get("name")
@@ -72,26 +86,35 @@ class Variable:
         self.initial = element.get("initial")
         self.derivative = element.get("derivative")
 
-    def shape(self, variables):
-        """The dimensions, None if one is not a number."""
+    def dimensions(self):
+        """Per <Dimension>: the number, or the value reference of the structural parameter."""
+        return [int(d.get("start")) if d.get("start") is not None else d.get("valueReference")
+                for d in self.element.findall("Dimension")]
+
+    def shape(self, variables, sizes=None):
+        """The dimensions as numbers, None if one is not known. sizes: the values of
+        structural parameters by value reference, where not their start values."""
         shape = []
-        for d in self.element.findall("Dimension"):
-            start = d.get("start")
-            if start is None:
-                size = variables.get(d.get("valueReference"))
-                start = size.element.get("start") if size is not None else None
-            if start is None or not start.isdigit():
+        for d in self.dimensions():
+            if isinstance(d, str):
+                size = variables.get(d)
+                d = (sizes or {}).get(d, size.integer_start() if size is not None else None)
+            if d is None:
                 return None
-            shape.append(int(start))
+            shape.append(d)
         return tuple(shape)
+
+    def integer_start(self):
+        start = self.element.get("start", "")
+        return int(start) if start.isdigit() else None
 
     def is_parameter(self):
         return self.causality in PARAMETER_CAUSALITIES or self.variability == "constant"
 
-    def start(self, variables):
+    def start(self, variables, sizes=None):
         """The literal start value as an array of the shape of the variable, or None."""
         text = self.element.get("start")
-        shape = self.shape(variables)
+        shape = self.shape(variables, sizes)
         if text is None or shape is None:
             return None
         try:
@@ -128,14 +151,14 @@ def read_variables(model_description, errors):
 
 # The graph
 
-def tensor_shape(value_info):
-    """The static shape of a graph input or output, None if it is not static."""
+def tensor_dims(value_info):
+    """The shape of a graph input or output: per dimension a number, the name of a
+    symbolic dimension, or None if it is open. None if there is no shape."""
     t = value_info.type.tensor_type
     if not t.HasField("shape"):
         return None
-    if any(not d.HasField("dim_value") for d in t.shape.dim):
-        return None
-    return tuple(d.dim_value for d in t.shape.dim)
+    return [d.dim_value if d.HasField("dim_value") else d.dim_param if d.dim_param else None
+            for d in t.shape.dim]
 
 
 def subgraphs(node):
@@ -146,12 +169,8 @@ def subgraphs(node):
             yield from a.graphs
 
 
-def all_nodes(nodes):
-    """The nodes, with those of their subgraphs."""
-    for n in nodes:
-        yield n
-        for g in subgraphs(n):
-            yield from all_nodes(g.node)
+def is_der(node):
+    return node.domain == LS_DOMAIN and node.op_type == "Der"
 
 
 def check_graph(model, errors):
@@ -167,20 +186,23 @@ def check_graph(model, errors):
     if opsets.get("", opsets.get("ai.onnx")) != OPSET:
         errors.append(f"model.onnx: operator set {opsets.get('')} of the default domain, "
                       f"{OPSET} is required")
+    if opsets.get(LS_DOMAIN, LS_DOMAIN_VERSION) != LS_DOMAIN_VERSION:
+        errors.append(f"model.onnx: operator set {opsets[LS_DOMAIN]} of the domain {LS_DOMAIN}, "
+                      f"{LS_DOMAIN_VERSION} is required")
     if model.training_info:
         errors.append("model.onnx: has training information")
 
     graph = model.graph
     functions = {(f.domain, f.name): f for f in model.functions}
     for f in model.functions:
-        if f.domain == "" or f.domain.startswith("ai.onnx"):
+        if f.domain == "" or f.domain.startswith("ai.onnx") or f.domain == LS_DOMAIN:
             errors.append(f"model.onnx: function {f.name} is in the reserved domain '{f.domain}'")
         if {o.domain: o.version for o in f.opset_import}.get("") != OPSET:
             errors.append(f"model.onnx: function {f.name} does not import operator set {OPSET} "
                           "of the default domain")
 
-    def check_nodes(nodes, where, stack):
-        for n in all_nodes(nodes):
+    def check_nodes(nodes, where, stack, top):
+        for n in nodes:
             if n.domain in ("", "ai.onnx"):
                 if n.op_type not in CORE_OPERATORS | CONTROL_FLOW_OPERATORS:
                     errors.append(f"model.onnx: operator {n.op_type} {where} is not allowed")
@@ -195,6 +217,14 @@ def check_graph(model, errors):
                     if to not in (DOUBLE, BOOL, INT64):
                         errors.append(f"model.onnx: Cast {where} to data type "
                                       f"{onnx.TensorProto.DataType.Name(to)}")
+            elif n.domain == LS_DOMAIN:
+                if n.op_type != "Der":
+                    errors.append(f"model.onnx: {LS_DOMAIN} has no operator {n.op_type}")
+                elif not top:
+                    errors.append(f"model.onnx: Der {where}: only a node of the graph itself "
+                                  "can be a Der")
+                elif len(n.input) != 1 or len(n.output) != 1 or n.attribute:
+                    errors.append("model.onnx: Der has one input, one output and no attributes")
             else:
                 key = (n.domain, n.op_type)
                 if key not in functions:
@@ -204,14 +234,17 @@ def check_graph(model, errors):
                     errors.append(f"model.onnx: function {n.domain}.{n.op_type} is recursive")
                 elif key not in checked:
                     checked.add(key)
-                    check_nodes(functions[key].node, f"in function {n.op_type}", stack + [key])
+                    check_nodes(functions[key].node, f"in function {n.op_type}", stack + [key],
+                                False)
+            for g in subgraphs(n):
+                check_nodes(g.node, f"in a subgraph of {n.op_type} {where}", stack, False)
 
     checked = set()
-    check_nodes(graph.node, "in the graph", [])
+    check_nodes(graph.node, "in the graph", [], True)
     for key, f in functions.items():
         if key not in checked:
             checked.add(key)
-            check_nodes(f.node, f"in function {f.name}", [key])
+            check_nodes(f.node, f"in function {f.name}", [key], False)
 
     initializers = {i.name for i in graph.initializer}
     for i in graph.initializer:
@@ -232,8 +265,8 @@ def check_graph(model, errors):
                 errors.append(f"{where} has data type "
                               f"{onnx.TensorProto.DataType.Name(v.type.tensor_type.elem_type)}, "
                               "only DOUBLE and BOOL are allowed")
-            if tensor_shape(v) is None:
-                errors.append(f"{where} has no static shape")
+            if tensor_dims(v) is None:
+                errors.append(f"{where} has no shape")
             if kind == "input" and v.name in initializers:
                 errors.append(f"{where} has an initializer")
 
@@ -249,8 +282,10 @@ def check_tensor(tensor, where, errors):
         errors.append(f"model.onnx: {where} contains NaN")
 
 
-def dependencies(graph):
-    """For each tensor of the graph, the set of graph inputs it depends on."""
+def dependencies(graph, derivatives):
+    """For each tensor of the graph, the set of graph inputs it depends on. The
+    output of a Der depends on what its argument depends on, and on the derivatives
+    of those inputs."""
     deps = {i.name: {i.name} for i in graph.input}
 
     def used(nodes):
@@ -263,6 +298,8 @@ def dependencies(graph):
         d = set()
         for name in used([n]):
             d |= deps.get(name, set())
+        if is_der(n):
+            d |= {derivatives[i] for i in d if isinstance(derivatives.get(i), str)}
         for o in n.output:
             deps[o] = d
     return deps
@@ -274,12 +311,29 @@ class Binding:
     """What the manifest says about the graph inputs and outputs."""
 
     def __init__(self):
-        self.inputs = []   # (element name, attributes)
+        self.dimensions = {}  # name of a symbolic dimension -> value reference
+        self.inputs = []      # (element name, attributes)
         self.outputs = []
+
+    def derivatives(self, variables):
+        """For each graph input: the graph input that is its time derivative, 1.0 for
+        time, 0.0 for a parameter, None if it has none."""
+        input_of = {a["valueReference"]: a["tensor"] for e, a in self.inputs if e == "Variable"}
+        result = {}
+        for element, a in self.inputs:
+            result[a["tensor"]] = 1.0 if element == "Time" else None
+            v = variables.get(a.get("valueReference"))
+            if v is not None and v.is_parameter():
+                result[a["tensor"]] = 0.0
+        for vr, tensor in input_of.items():
+            v = variables.get(vr)
+            if v is not None and v.derivative in input_of and not v.is_parameter():
+                result[input_of[v.derivative]] = tensor
+        return result
 
 
 def read_manifest(manifest, errors, legacy=False):
-    """The binding of the manifest, None if it has no <Inputs> and <Outputs>."""
+    """The binding of the manifest, None if it has no content."""
     where = "fmi-ls-manifest.xml"
     if manifest.tag != "fmiLayeredStandardManifest":
         errors.append(f"{where}: the root element is <{manifest.tag}>, expected "
@@ -300,21 +354,30 @@ def read_manifest(manifest, errors, legacy=False):
     children = [c.tag for c in manifest]
     if children == []:
         return None
-    if children != ["Inputs", "Outputs"]:
-        errors.append(f"{where}: the content is {children}, expected <Inputs> then <Outputs>")
+    if children not in (["Inputs", "Outputs"], ["Dimensions", "Inputs", "Outputs"]):
+        errors.append(f"{where}: the content is {children}, expected <Dimensions> (optional), "
+                      "<Inputs>, <Outputs>")
     binding = Binding()
+    for e in manifest.findall("Dimensions/*"):
+        if e.tag != "Dimension" or set(e.attrib) != {"name", "valueReference"}:
+            errors.append(f"{where}: <Dimensions> holds <Dimension name valueReference>, found "
+                          f"<{e.tag}> with {sorted(e.attrib)}")
+        elif e.get("name") in binding.dimensions:
+            errors.append(f"{where}: the dimension '{e.get('name')}' is given twice")
+        else:
+            binding.dimensions[e.get("name")] = e.get("valueReference")
     for parent, allowed, entries in (("Inputs", INPUT_ELEMENTS, binding.inputs),
                                      ("Outputs", OUTPUT_ELEMENTS, binding.outputs)):
         for e in manifest.findall(parent + "/*"):
             if e.tag not in allowed:
                 errors.append(f"{where}: unknown element <{e.tag}> in <{parent}>")
                 continue
+            required, optional = allowed[e.tag]
             given = set(e.attrib)
-            missing = allowed[e.tag] - OPTIONAL_ATTRIBUTES - given
-            if missing or given - allowed[e.tag]:
+            if required - given or given - required - optional:
                 errors.append(f"{where}: <{e.tag}> has the attributes {sorted(given)}, expected "
-                              f"{sorted(allowed[e.tag])}")
-                if missing:
+                              f"{sorted(required)} and optionally {sorted(optional)}")
+                if required - given:
                     continue
             if e.tag == "Assertion" and e.get("level", "error") not in ("error", "warning"):
                 errors.append(f"{where}: <Assertion> has the level '{e.get('level')}'")
@@ -323,10 +386,10 @@ def read_manifest(manifest, errors, legacy=False):
 
 
 def binding_from_names(graph, variables, errors):
-    """The binding that the tensor names give (appendix A of the specification)."""
+    """The binding that the tensor names of the legacy form give (appendix A of the
+    specification)."""
     by_name = {v.name: v for v in variables.values()}
     binding = Binding()
-    outputs = [o.name for o in graph.output]
     input_names = [i.name for i in graph.input]
     for name in input_names:
         if re.fullmatch(r"__delay_\d+", name):
@@ -343,7 +406,7 @@ def binding_from_names(graph, variables, errors):
         binding.inputs.append(entry)
     elements = {"eq": "Residual", "init_eq": "InitialResidual", "assert": "Assertion",
                 "start": "Start", "min": "Min", "max": "Max", "nominal": "Nominal"}
-    for name in outputs:
+    for name in (o.name for o in graph.output):
         m = re.fullmatch(r"([a-z_]+)\[(\d+)\]", name)
         if m and m.group(1) in ("delay_expr", "delay_time"):
             continue
@@ -356,8 +419,11 @@ def binding_from_names(graph, variables, errors):
         elif n >= len(input_names) or input_names[n] not in by_name:
             errors.append(f"model.onnx: graph output '{name}': graph input {n} is not a variable")
         else:
-            binding.outputs.append((element, {"tensor": name,
-                                              "valueReference": by_name[input_names[n]].vr}))
+            v = by_name[input_names[n]]
+            # the start of a parameter is its value
+            if element == "Start" and v.is_parameter():
+                element = "Value"
+            binding.outputs.append((element, {"tensor": name, "valueReference": v.vr}))
     return binding
 
 
@@ -374,7 +440,11 @@ def write_manifest(binding, version):
              f'    fmi-ls:fmi-ls-version="{version}"',
              '    fmi-ls:fmi-ls-description="Layered standard for ONNX-serialized symbolic '
              'expressions in FMU">']
-    for parent, entries in (("Inputs", binding.inputs), ("Outputs", binding.outputs)):
+    groups = [("Inputs", binding.inputs), ("Outputs", binding.outputs)]
+    if binding.dimensions:
+        groups.insert(0, ("Dimensions", [("Dimension", {"name": n, "valueReference": vr})
+                                         for n, vr in binding.dimensions.items()]))
+    for parent, entries in groups:
         lines.append(f"    <{parent}>")
         for element, attributes in entries:
             text = " ".join(f'{k}="{escape(v)}"' for k, v in attributes.items())
@@ -386,101 +456,201 @@ def write_manifest(binding, version):
 
 # The rules that tie the manifest, the graph and the model description together
 
-def check_binding(binding, graph, variables, errors, warnings):
-    """Returns the roles: tensor name -> (element name, variable or None)."""
+class Roles:
+    """The meaning of each graph input and output, and of the variables."""
+
+    def __init__(self):
+        self.of = {}            # tensor name -> (element name, variable or None)
+        self.input_of = {}      # value reference -> tensor name
+        self.differentiated = set()
+        self.unknowns = []      # the value references of the derivatives and algebraic variables
+        self.solved = []        # (residual tensor, input tensor of the variable)
+        self.delays = []        # attributes of the <Delay> elements
+
+
+def check_binding(binding, graph, variables, errors):
     where = "fmi-ls-manifest.xml"
     inputs = {i.name: i for i in graph.input}
     outputs = {o.name: o for o in graph.output}
-    roles = {}
+    roles = Roles()
 
     def claim(tensor, pool, kind, element, variable=None):
         if tensor not in pool:
             errors.append(f"{where}: <{element}> names '{tensor}', which is not a graph {kind}")
             return None
-        if tensor in roles:
+        if tensor in roles.of:
             errors.append(f"{where}: graph {kind} '{tensor}' is named twice")
             return None
-        roles[tensor] = (element, variable)
+        roles.of[tensor] = (element, variable)
         return pool[tensor]
 
-    def variable_of(element, attributes):
-        v = variables.get(attributes["valueReference"])
+    def variable_of(element, a, key="valueReference"):
+        v = variables.get(a[key])
         if v is None:
-            errors.append(f"{where}: <{element}> for '{attributes['tensor']}': no variable has "
-                          f"the value reference {attributes['valueReference']}")
+            errors.append(f"{where}: <{element}> for '{a['tensor']}': no variable has the value "
+                          f"reference {a[key]}")
         return v
 
-    def check_type(value_info, v, what, scalar_allowed=False):
+    def is_type(value_info, elem_type):
+        return value_info.type.tensor_type.elem_type == elem_type
+
+    def check_dims(value_info, open_allowed=False):
+        """Every dimension is a number or a symbolic dimension of the manifest."""
+        for d in tensor_dims(value_info) or []:
+            if d is None and not open_allowed:
+                errors.append(f"'{value_info.name}' has a dimension without a size")
+            elif isinstance(d, str) and d not in binding.dimensions:
+                errors.append(f"'{value_info.name}': the symbolic dimension '{d}' is not in "
+                              "<Dimensions>")
+
+    def check_variable(value_info, v, what, scalar_allowed=False):
+        """The type and the dimensions of the tensor are those of the variable."""
         if v.elem_type() is None:
             errors.append(f"{what}: variable '{v.name}' of type {v.type} cannot be in the graph")
             return
-        if value_info.type.tensor_type.elem_type != v.elem_type():
+        if not is_type(value_info, v.elem_type()):
             errors.append(f"{what}: data type "
                           f"{onnx.TensorProto.DataType.Name(value_info.type.tensor_type.elem_type)}"
                           f" for variable '{v.name}' of type {v.type}")
-        shape, want = tensor_shape(value_info), v.shape(variables)
-        if want is None:
-            errors.append(f"{what}: a dimension of variable '{v.name}' is not a number")
-        elif shape is not None and shape != want and not (scalar_allowed and shape == ()):
-            errors.append(f"{what}: shape {list(shape)}, variable '{v.name}' has the dimensions "
-                          f"{list(want)}")
+        dims, want = tensor_dims(value_info), v.dimensions()
+        if dims is None or (scalar_allowed and dims == []):
+            return
+        fits = len(dims) == len(want)
+        for d, w in zip(dims, want):
+            if isinstance(w, int):
+                fits = fits and d == w
+            elif w in binding.dimensions.values():
+                fits = fits and isinstance(d, str) and binding.dimensions.get(d) == w
+            else:
+                size = variables.get(w)
+                fits = fits and size is not None and d == size.integer_start()
+        if not fits:
+            shown = [f"<valueReference {w}>" if isinstance(w, str) else w for w in want]
+            errors.append(f"{what}: shape {dims}, variable '{v.name}' has the dimensions {shown}")
+
+    # Symbolic dimensions
+    for name, vr in binding.dimensions.items():
+        v = variables.get(vr)
+        if v is None:
+            errors.append(f"{where}: <Dimension> '{name}': no variable has the value reference "
+                          f"{vr}")
+        elif v.causality != "structuralParameter" or v.type != "UInt64":
+            errors.append(f"{where}: <Dimension> '{name}': variable '{v.name}' is not a "
+                          "structural parameter of type UInt64")
+        elif v.integer_start() is None:
+            errors.append(f"{where}: <Dimension> '{name}': '{v.name}' has no start value")
 
     # Inputs
-    seen_vr, n_time = set(), 0
+    n_time = 0
     for element, a in binding.inputs:
         if element == "Time":
             n_time += 1
             i = claim(a["tensor"], inputs, "input", element)
-            if i is not None and (i.type.tensor_type.elem_type != DOUBLE or tensor_shape(i) != ()):
+            if i is not None and (not is_type(i, DOUBLE) or tensor_dims(i) != []):
                 errors.append(f"{where}: the time input '{a['tensor']}' is not a DOUBLE scalar")
         elif element == "Variable":
             v = variable_of(element, a)
             i = claim(a["tensor"], inputs, "input", element, v)
             if v is None or i is None:
                 continue
-            if v.vr in seen_vr:
+            if v.vr in roles.input_of:
                 errors.append(f"{where}: variable '{v.name}' is bound to two graph inputs")
-            seen_vr.add(v.vr)
+            roles.input_of[v.vr] = a["tensor"]
             if v.causality == "independent":
                 errors.append(f"{where}: the independent variable '{v.name}' is bound with "
                               "<Variable>, not <Time>")
-            check_type(i, v, f"graph input '{a['tensor']}'")
+            check_dims(i)
+            check_variable(i, v, f"graph input '{a['tensor']}'")
         else:
             i = claim(a["tensor"], inputs, "input", element)
-            if i is not None and i.type.tensor_type.elem_type != DOUBLE:
-                errors.append(f"{where}: the delay input '{a['tensor']}' is not DOUBLE")
-            for key, role in (("expression", "DelayExpression"), ("delayTime", "DelayTime")):
+            roles.delays.append(a)
+            if i is not None:
+                check_dims(i)
+                if not is_type(i, DOUBLE):
+                    errors.append(f"{where}: the delay input '{a['tensor']}' is not DOUBLE")
+            for key, role in (("expression", "DelayExpression"), ("delayTime", "DelayTime"),
+                              ("delayMax", "DelayMax")):
+                if key not in a:
+                    continue
                 o = claim(a[key], outputs, "output", role)
                 if o is None or i is None:
                     continue
-                if o.type.tensor_type.elem_type != DOUBLE:
+                if not is_type(o, DOUBLE):
                     errors.append(f"graph output '{a[key]}' is not DOUBLE")
-                if key == "expression" and tensor_shape(o) != tensor_shape(i):
+                if key == "expression" and tensor_dims(o) != tensor_dims(i):
                     errors.append(f"graph output '{a[key]}' has not the shape of the delay "
                                   f"input '{a['tensor']}'")
-                if key == "delayTime" and tensor_shape(o) != ():
+                if key != "expression" and tensor_dims(o) != []:
                     errors.append(f"graph output '{a[key]}' is not a scalar")
     if n_time > 1:
         errors.append(f"{where}: more than one <Time>")
     for name in inputs:
-        if name not in roles:
+        if name not in roles.of:
             errors.append(f"{where}: graph input '{name}' is not in <Inputs>")
 
+    # Derivatives, unknowns
+    for vr in roles.input_of:
+        v = variables[vr]
+        if v.derivative is None or v.is_parameter():
+            continue
+        x = variables.get(v.derivative)
+        if x is None:
+            errors.append(f"modelDescription.xml: the derivative attribute of '{v.name}' names "
+                          "no variable")
+            continue
+        roles.differentiated.add(x.vr)
+        if v.dimensions() != x.dimensions():
+            errors.append(f"modelDescription.xml: '{v.name}' has not the dimensions of "
+                          f"'{x.name}', of which it is the derivative")
+    states_and_unknowns = [vr for vr in roles.input_of
+                           if not variables[vr].is_parameter()
+                           and variables[vr].causality not in ("input", "independent")]
+    roles.unknowns = [vr for vr in states_and_unknowns if vr not in roles.differentiated]
+
+    derivatives = binding.derivatives(variables)
+    deps = dependencies(graph, derivatives)
+    parameter_inputs = {t for vr, t in roles.input_of.items() if variables[vr].is_parameter()}
+
+    def parameters_only(tensor, what):
+        extra = deps.get(tensor, set()) - parameter_inputs
+        if extra:
+            errors.append(f"{what} depends on {sorted(extra)}: it can depend on parameters only")
+
     # Outputs
-    input_of = {v.vr: t for t, (e, v) in roles.items() if e == "Variable" and v is not None}
-    deps = dependencies(graph)
-    parameter_inputs = {t for t, (e, v) in roles.items()
-                        if e == "Variable" and v is not None and v.is_parameter()}
-    seen = set()
+    seen, solved_for = set(), set()
     for element, a in binding.outputs:
-        if element in ("Residual", "InitialResidual"):
+        if element in RESIDUALS:
             o = claim(a["tensor"], outputs, "output", element)
-            if o is not None and o.type.tensor_type.elem_type != DOUBLE:
+            if o is None:
+                continue
+            check_dims(o, open_allowed=True)
+            if not is_type(o, DOUBLE):
                 errors.append(f"residual '{a['tensor']}' is not DOUBLE")
+            if "solvedFor" not in a:
+                continue
+            v = variable_of(element, a, "solvedFor")
+            if v is None:
+                continue
+            what = f"residual '{a['tensor']}' solved for '{v.name}'"
+            allowed = roles.unknowns if element == "Residual" else states_and_unknowns
+            if v.vr not in roles.input_of:
+                errors.append(f"{what}: the variable is not bound to a graph input")
+                continue
+            if v.vr not in allowed:
+                errors.append(f"{what}: the variable is not an unknown")
+            if (element, v.vr) in solved_for:
+                errors.append(f"{what}: another residual is solved for the same variable")
+            solved_for.add((element, v.vr))
+            if tensor_dims(o) != tensor_dims(inputs[roles.input_of[v.vr]]):
+                errors.append(f"{what}: the residual has not the shape of the variable")
+            else:
+                roles.solved.append((a["tensor"], roles.input_of[v.vr]))
         elif element == "Assertion":
             o = claim(a["tensor"], outputs, "output", element)
-            if o is not None and o.type.tensor_type.elem_type != BOOL:
-                errors.append(f"assertion '{a['tensor']}' is not BOOL")
+            if o is not None:
+                check_dims(o, open_allowed=True)
+                if not is_type(o, BOOL):
+                    errors.append(f"assertion '{a['tensor']}' is not BOOL")
         else:
             v = variable_of(element, a)
             o = claim(a["tensor"], outputs, "output", element, v)
@@ -490,208 +660,247 @@ def check_binding(binding, graph, variables, errors, warnings):
             if (element, v.vr) in seen:
                 errors.append(f"{where}: {what} is given twice")
             seen.add((element, v.vr))
-            check_type(o, v, f"graph output '{a['tensor']}'", scalar_allowed=True)
+            check_dims(o)
+            check_variable(o, v, f"graph output '{a['tensor']}'",
+                           scalar_allowed=element != "Value")
+            parameters_only(a["tensor"], what)
+            if element == "Value" and v.causality != "calculatedParameter":
+                errors.append(f"{what}: only a variable with causality calculatedParameter has "
+                              f"a <Value>, this one has causality {v.causality}")
+            if element == "Start":
+                if v.causality not in ("local", "output") or v.variability == "constant":
+                    errors.append(f"{what}: only a variable with causality local or output that "
+                                  "is not a constant has a <Start>")
+                elif v.initial == "exact":
+                    errors.append(f"{what}: the variable has initial=\"exact\", its start value "
+                                  "is the literal")
             if element == "Nominal" and v.type not in FLOAT_TYPES:
                 errors.append(f"{what}: only a floating point variable has a nominal value")
-            if element in ("Min", "Max") and v.type == "Boolean":
-                errors.append(f"{what}: a Boolean variable has no min and max")
-            if element == "Start" and v.initial == "exact":
-                errors.append(f"{what}: the variable has initial=\"exact\", its start value is "
-                              "the literal")
-            if element == "Start" and v.causality in ("input", "independent"):
-                errors.append(f"{what}: the variable is an input")
-            extra = deps.get(a["tensor"], set()) - parameter_inputs
-            if extra:
-                errors.append(f"{what} depends on {sorted(extra)}: an attribute can depend on "
-                              "parameters only")
+            if element in ("Min", "Max") and (v.type == "Boolean"
+                                              or v.causality == "independent"):
+                errors.append(f"{what}: the variable has no min and max")
+    for a in roles.delays:
+        if "delayMax" in a:
+            parameters_only(a["delayMax"], f"the largest delay '{a['delayMax']}'")
     for name in outputs:
-        if name not in roles:
+        if name not in roles.of:
             errors.append(f"{where}: graph output '{name}' is not in <Outputs>")
 
     # Calculated parameters
-    starts = {v.vr: t for t, (e, v) in roles.items() if e == "Start" and v is not None}
-    for vr, tensor in input_of.items():
+    values = {v.vr: t for t, (e, v) in roles.of.items() if e == "Value" and v is not None}
+    for vr in roles.input_of:
         v = variables[vr]
-        if v.causality == "calculatedParameter" and vr not in starts:
-            errors.append(f"calculated parameter '{v.name}' is a graph input without <Start>")
+        if v.causality == "calculatedParameter" and vr not in values:
+            errors.append(f"calculated parameter '{v.name}' is a graph input without <Value>")
         if v.causality == "parameter" and v.initial == "calculated":
             errors.append(f"modelDescription.xml: parameter '{v.name}' has initial=\"calculated\": "
                           "FMI 3.0 requires the causality calculatedParameter")
-    # a calculated parameter must not depend on itself
-    for vr, tensor in starts.items():
-        if variables[vr].causality != "calculatedParameter":
-            continue
+    tensor_vr = {t: vr for vr, t in roles.input_of.items()}
+    for vr in values:
         reached, todo = set(), [vr]
         while todo:
-            for name in deps.get(starts.get(todo.pop(), ""), set()):
-                w = roles[name][1] if name in roles else None
-                if w is not None and w.vr not in reached:
-                    reached.add(w.vr)
-                    todo.append(w.vr)
+            for name in deps.get(values.get(todo.pop(), ""), set()):
+                w = tensor_vr.get(name)
+                if w is not None and w not in reached:
+                    reached.add(w)
+                    todo.append(w)
         if vr in reached:
             errors.append(f"calculated parameter '{variables[vr].name}' depends on itself")
 
-    # Derivatives and the number of unknowns
-    differentiated = set()
-    for vr in input_of:
-        v = variables[vr]
-        if v.derivative is None:
+    # Der
+    for n in graph.node:
+        if not is_der(n) or len(n.input) != 1:
             continue
-        x = variables.get(v.derivative)
-        if x is None:
-            errors.append(f"modelDescription.xml: the derivative attribute of '{v.name}' names "
-                          "no variable")
-            continue
-        differentiated.add(x.vr)
-        if v.shape(variables) != x.shape(variables):
-            errors.append(f"modelDescription.xml: '{v.name}' has not the dimensions of "
-                          f"'{x.name}', of which it is the derivative")
-    n_unknowns = 0
-    for vr in input_of:
-        v = variables[vr]
-        shape = v.shape(variables)
-        if (v.is_parameter() or v.causality in ("input", "independent")
-                or vr in differentiated or shape is None):
-            continue
-        n_unknowns += int(np.prod(shape))
-    shapes = [tensor_shape(outputs[t]) for t, (e, _) in roles.items() if e == "Residual"]
-    if None not in shapes:
-        n_residuals = sum(int(np.prod(s)) for s in shapes)
-        if n_residuals != n_unknowns:
-            errors.append(f"{n_residuals} residual elements for {n_unknowns} unknowns "
-                          "(derivatives and algebraic variables)")
+        for name in sorted(deps.get(n.input[0], set())):
+            element, v = roles.of.get(name, (None, None))
+            if element == "Delay":
+                errors.append(f"Der of '{n.input[0]}': the argument depends on the delay input "
+                              f"'{name}'")
+            elif element == "Variable" and v is not None and derivatives.get(name) is None:
+                errors.append(f"Der of '{n.input[0]}': the argument depends on '{name}', and no "
+                              f"graph input is bound to the derivative of variable '{v.name}'")
+
     return roles
 
 
-def check_names(binding, graph, roles, errors):
-    """The compatibility names (appendix A of the specification)."""
-    input_names = [i.name for i in graph.input]
-    output_names = [o.name for o in graph.output]
-
-    def expect(tensor, name, what):
-        if tensor != name:
-            errors.append(f"compatibility names: {what} '{tensor}' should be named '{name}'")
-
-    delays = {}
-    n_delay = 0
-    for name in input_names:
-        element, v = roles.get(name, (None, None))
-        if element == "Time":
-            expect(name, "time", "the time input")
-        elif element == "Variable" and v is not None:
-            expect(name, v.name, f"the input of variable '{v.name}'")
-            if name == "time" or re.fullmatch(r"__delay_\d+", name):
-                errors.append(f"compatibility names: the variable '{name}' has a reserved name")
-        elif element == "Delay":
-            expect(name, f"__delay_{n_delay}", "the delay input")
-            delays[name] = n_delay
-            n_delay += 1
-    for element, a in binding.inputs:
-        if element == "Delay" and a["tensor"] in delays:
-            n = delays[a["tensor"]]
-            expect(a["expression"], f"delay_expr[{n}]", "the delayed expression")
-            expect(a["delayTime"], f"delay_time[{n}]", "the delay time")
-    input_of = {v.vr: t for t, (e, v) in roles.items() if e == "Variable" and v is not None}
-    counters = {"Residual": 0, "InitialResidual": 0, "Assertion": 0}
-    prefixes = {"Residual": "eq", "InitialResidual": "init_eq", "Assertion": "assert"}
-    for name in output_names:
-        element, v = roles.get(name, (None, None))
-        if element in counters:
-            expect(name, f"{prefixes[element]}[{counters[element]}]", f"the {element}")
-            counters[element] += 1
-        elif element in ATTRIBUTES and v is not None:
-            if v.vr not in input_of:
-                errors.append(f"compatibility names: variable '{v.name}' has the attribute "
-                              f"output '{name}' but is not a graph input")
-            else:
-                expect(name, f"{element.lower()}[{input_names.index(input_of[v.vr])}]",
-                       f"the {element.lower()} of variable '{v.name}'")
+def sizes_to_try(binding, variables):
+    """The values of the structural parameters of <Dimensions>: the start values, and
+    one other value of each where min and max allow."""
+    start, other = {}, {}
+    for vr in binding.dimensions.values():
+        v = variables.get(vr)
+        if v is None or v.integer_start() is None:
+            return []
+        n = v.integer_start()
+        low = int(v.element.get("min", "0"))
+        high = int(v.element.get("max", str(n + 1)))
+        start[vr] = n
+        other[vr] = n + 1 if n + 1 <= high else n - 1 if n - 1 >= low else n
+    return [start] if other == start else [start, other]
 
 
-def evaluate(model, roles, variables, errors, warnings):
+def evaluate(model, binding, roles, variables, errors, warnings):
     """Evaluate the graph with the ONNX reference implementation: at the start values
-    and at random points; the outputs have their declared types and shapes, are
-    reproducible and are numbers at the start values."""
+    and at random points, for each set of sizes."""
     graph = model.graph
+    if has_der(model):
+        try:
+            model = expand_der(model, binding.derivatives(variables))
+            onnx.checker.check_model(model, full_check=True)
+        except DerError as e:
+            warnings.append(f"not evaluated: {e}")
+            return
     try:
         session = onnx.reference.ReferenceEvaluator(model)
     except Exception as e:
         errors.append(f"evaluation: the ONNX reference implementation rejects the model: {e}")
         return
     rng = np.random.default_rng(0)
-
-    def random_point():
-        point = {}
-        for i in graph.input:
-            shape = tensor_shape(i)
-            if i.type.tensor_type.elem_type == BOOL:
-                point[i.name] = rng.random(shape) < 0.5
-            else:
-                point[i.name] = np.asarray(rng.uniform(0.5, 1.5, shape), dtype=np.float64)
-        return point
+    output_names = [o.name for o in graph.output]
 
     def run(point):
-        return dict(zip([o.name for o in graph.output], session.run(None, point)))
+        return dict(zip(output_names, session.run(None, point)))
 
-    # The start values; calculated parameters from their Start outputs
-    point = random_point()
-    for name, (element, v) in roles.items():
-        if element == "Variable" and v is not None and v.start(variables) is not None:
-            point[name] = v.start(variables)
-        elif element == "Time":
-            point[name] = np.float64(0.0)
-    calculated = {name: v for name, (e, v) in roles.items()
-                  if e == "Variable" and v is not None and v.causality == "calculatedParameter"}
-    starts = {v.vr: name for name, (e, v) in roles.items() if e == "Start" and v is not None}
-    try:
-        for _ in range(len(calculated) + 1):
-            values = run(point)
-            for name, v in calculated.items():
-                if v.vr in starts:
-                    point[name] = np.broadcast_to(values[starts[v.vr]], point[name].shape).copy()
-        points = [point, random_point(), random_point()]
-        results = [run(p) for p in points]
-        again = run(points[0])
-    except Exception as e:
-        errors.append(f"evaluation: {type(e).__name__}: {e}")
-        return
+    for sizes in sizes_to_try(binding, variables):
+        at_start = all(variables[vr].integer_start() == n for vr, n in sizes.items())
+        label = "" if at_start else f" with the sizes {sizes}"
+        by_name = {name: sizes[vr] for name, vr in binding.dimensions.items()}
 
-    for o in graph.output:
-        want_type = np.bool_ if o.type.tensor_type.elem_type == BOOL else np.float64
-        for k, values in enumerate(results):
-            y = np.asarray(values[o.name])
-            if y.dtype != want_type:
-                errors.append(f"evaluation: output '{o.name}' has the data type {y.dtype}")
-                break
-            if tensor_shape(o) is not None and y.shape != tensor_shape(o):
-                errors.append(f"evaluation: output '{o.name}' has the shape {list(y.shape)}, "
-                              f"declared {list(tensor_shape(o))}")
-                break
-        y0, y1 = np.asarray(results[0][o.name]), np.asarray(again[o.name])
-        if y0.shape != y1.shape or not np.array_equal(y0, y1, equal_nan=y0.dtype != np.bool_):
-            errors.append(f"evaluation: output '{o.name}' is not reproducible")
-        element = roles.get(o.name, (None, None))[0]
-        if y0.dtype == np.float64 and np.isnan(y0).any():
-            if element in ATTRIBUTES:
-                errors.append(f"evaluation: attribute output '{o.name}' is NaN at the start "
+        def shape_of(value_info):
+            return tuple(by_name[d] if isinstance(d, str) else d
+                         for d in tensor_dims(value_info))
+
+        def random_point():
+            point = {}
+            for i in graph.input:
+                if i.type.tensor_type.elem_type == BOOL:
+                    point[i.name] = rng.random(shape_of(i)) < 0.5
+                else:
+                    point[i.name] = np.asarray(rng.uniform(0.5, 1.5, shape_of(i)), np.float64)
+            # a structural parameter that is a graph input has its value
+            for vr, n in sizes.items():
+                if vr in roles.input_of:
+                    point[roles.input_of[vr]] = np.float64(n)
+            return point
+
+        # The start values; calculated parameters from their Value outputs
+        point = random_point()
+        for name, (element, v) in roles.of.items():
+            if element == "Variable" and v is not None and v.vr not in sizes \
+                    and v.start(variables, sizes) is not None:
+                point[name] = v.start(variables, sizes)
+            elif element == "Time":
+                point[name] = np.float64(0.0)
+        calculated = {v.vr: name for name, (e, v) in roles.of.items()
+                      if e == "Variable" and v is not None
+                      and v.causality == "calculatedParameter"}
+        values = {v.vr: name for name, (e, v) in roles.of.items()
+                  if e == "Value" and v is not None}
+
+        def with_calculated(point):
+            for _ in range(len(calculated)):
+                result = run(point)
+                for vr, name in calculated.items():
+                    if vr in values:
+                        point[name] = np.broadcast_to(result[values[vr]],
+                                                      point[name].shape).copy()
+            return point
+
+        try:
+            points = [with_calculated(p) for p in (point, random_point(), random_point())]
+            results = [run(p) for p in points]
+            again = run(points[0])
+            # a residual solved for v changes by the change of v
+            for residual, tensor in roles.solved:
+                moved = dict(points[1])
+                step = np.asarray(rng.uniform(0.5, 1.5, moved[tensor].shape))
+                moved[tensor] = moved[tensor] + step
+                change = np.asarray(run(moved)[residual]) - np.asarray(results[1][residual])
+                if not np.allclose(change, step, rtol=1e-9, atol=1e-9):
+                    errors.append(f"residual '{residual}' is not the variable of graph input "
+                                  f"'{tensor}' minus an expression without it{label}")
+        except Exception as e:
+            errors.append(f"evaluation{label}: {type(e).__name__}: {e}")
+            continue
+
+        n_residuals = 0
+        for o in graph.output:
+            want_type = np.bool_ if o.type.tensor_type.elem_type == BOOL else np.float64
+            dims = tensor_dims(o)
+            element, v = roles.of.get(o.name, (None, None))
+            for result in results:
+                y = np.asarray(result[o.name])
+                if y.dtype != want_type:
+                    errors.append(f"evaluation: output '{o.name}' has the data type {y.dtype}")
+                    break
+                fits = len(y.shape) == len(dims) and all(
+                    d is None or n == (by_name[d] if isinstance(d, str) else d)
+                    for n, d in zip(y.shape, dims))
+                if not fits:
+                    errors.append(f"evaluation{label}: output '{o.name}' has the shape "
+                                  f"{list(y.shape)}, declared {dims}")
+                    break
+            y0, y1 = np.asarray(results[0][o.name]), np.asarray(again[o.name])
+            if element == "Residual":
+                n_residuals += y0.size
+            if y0.shape != y1.shape or not np.array_equal(y0, y1, equal_nan=y0.dtype != np.bool_):
+                errors.append(f"evaluation: output '{o.name}' is not reproducible")
+            if y0.dtype == np.float64 and np.isnan(y0).any():
+                if element in OF_VARIABLE:
+                    errors.append(f"evaluation: output '{o.name}' is NaN at the start values")
+                else:
+                    warnings.append(f"evaluation: output '{o.name}' is NaN at the start values")
+            if element == "Nominal" and not (y0 > 0).all():
+                errors.append(f"evaluation: nominal value '{o.name}' is not positive at the "
+                              "start values")
+            if element in ATTRIBUTES and at_start and v is not None:
+                literal = v.element.get(element.lower())
+                if literal is not None:
+                    try:
+                        same = np.allclose(y0, np.array(literal.split(), np.float64).reshape(
+                            y0.shape if len(literal.split()) > 1 else ()))
+                    except ValueError:
+                        same = False
+                    if not same:
+                        warnings.append(f"the literal {element.lower()}=\"{literal}\" of "
+                                        f"'{v.name}' is not the value of '{o.name}' at the "
+                                        "start values")
+        n_unknowns = sum(int(np.prod(variables[vr].shape(variables, sizes)))
+                         for vr in roles.unknowns)
+        if n_residuals != n_unknowns:
+            errors.append(f"{n_residuals} residual elements for {n_unknowns} unknowns "
+                          f"(derivatives and algebraic variables){label}")
+        for a in roles.delays:
+            tau = float(results[0][a["delayTime"]])
+            if tau < 0:
+                errors.append(f"the delay time '{a['delayTime']}' is negative at the start "
                               "values")
-            else:
-                warnings.append(f"evaluation: output '{o.name}' is NaN at the start values")
-        if element == "Nominal" and not (y0 > 0).all():
-            errors.append(f"evaluation: nominal value '{o.name}' is not positive at the start "
-                          "values")
-        if element in ATTRIBUTES:
-            v = roles[o.name][1]
-            literal = v.element.get(element.lower()) if v is not None else None
-            if literal is not None and v.causality != "calculatedParameter":
-                try:
-                    same = np.allclose(y0, np.array(literal.split(), dtype=np.float64).reshape(
-                        y0.shape if len(literal.split()) > 1 else ()))
-                except ValueError:
-                    same = False
-                if not same:
-                    warnings.append(f"the literal {element.lower()}=\"{literal}\" of '{v.name}' "
-                                    f"is not the value of '{o.name}' at the start values")
+            if "delayMax" in a and tau > float(results[0][a["delayMax"]]):
+                errors.append(f"the delay time '{a['delayTime']}' is larger than the largest "
+                              f"delay '{a['delayMax']}' at the start values")
+
+
+def count_unknowns(binding, graph, roles, variables, errors):
+    """The number of residual elements is the number of unknowns, for the start values
+    of the structural parameters. None if a shape is open: then the evaluation counts."""
+    sizes = sizes_to_try(binding, variables)
+    by_name = {name: (sizes[0] if sizes else {}).get(vr) for name, vr in
+               binding.dimensions.items()}
+    n_residuals = 0
+    for o in graph.output:
+        if roles.of.get(o.name, (None, None))[0] != "Residual":
+            continue
+        dims = [by_name.get(d) if isinstance(d, str) else d for d in tensor_dims(o) or [None]]
+        if None in dims:
+            return
+        n_residuals += int(np.prod(dims))
+    shapes = [variables[vr].shape(variables) for vr in roles.unknowns]
+    if None in shapes:
+        return
+    n_unknowns = sum(int(np.prod(s)) for s in shapes)
+    if n_residuals != n_unknowns:
+        errors.append(f"{n_residuals} residual elements for {n_unknowns} unknowns "
+                      "(derivatives and algebraic variables)")
 
 
 def check_model_description(model_description, variables, errors, warnings):
@@ -711,11 +920,11 @@ def check_model_description(model_description, variables, errors, warnings):
             break
 
 
-def check(folder, names_only=False, evaluation=True):
+def check(folder, legacy=False, evaluation=True):
     """Returns the lists of errors and warnings for an unpacked FMU."""
     errors, warnings = [], []
     folder = Path(folder)
-    ls_dir = LEGACY_DIR if names_only else LS_DIR
+    ls_dir = LEGACY_DIR if legacy else LS_DIR
     paths = [folder / "modelDescription.xml", folder / ls_dir / "fmi-ls-manifest.xml",
              folder / ls_dir / "model.onnx"]
     for p in paths:
@@ -735,24 +944,24 @@ def check(folder, names_only=False, evaluation=True):
 
     variables = read_variables(model_description, errors)
     check_model_description(model_description, variables, errors, warnings)
-    binding = read_manifest(manifest, errors, legacy=names_only)
+    binding = read_manifest(manifest, errors, legacy=legacy)
     check_graph(model, errors)
-    if names_only:
+    if legacy:
         binding = binding_from_names(model.graph, variables, errors)
     elif binding is None:
         errors.append("fmi-ls-manifest.xml: no <Inputs> and <Outputs>")
         return errors, warnings
-    roles = check_binding(binding, model.graph, variables, errors, warnings)
-    check_names(binding, model.graph, roles, errors)
+    roles = check_binding(binding, model.graph, variables, errors)
+    count_unknowns(binding, model.graph, roles, variables, errors)
     if evaluation and not errors:
-        evaluate(model, roles, variables, errors, warnings)
+        evaluate(model, binding, roles, variables, errors, warnings)
     return errors, warnings
 
 
 def main(arguments):
     options = {a for a in arguments if a.startswith("--")}
     targets = [a for a in arguments if not a.startswith("--")]
-    if not targets or options - {"--names-only", "--no-evaluation"}:
+    if not targets or options - {"--legacy", "--no-evaluation"}:
         print(__doc__)
         return 2
     failed = False
@@ -763,7 +972,7 @@ def main(arguments):
                 with zipfile.ZipFile(target) as z:
                     z.extractall(tmp)
                 folder = tmp
-            errors, warnings = check(folder, "--names-only" in options,
+            errors, warnings = check(folder, "--legacy" in options,
                                      "--no-evaluation" not in options)
         for w in warnings:
             print(f"{target}: warning: {w}")

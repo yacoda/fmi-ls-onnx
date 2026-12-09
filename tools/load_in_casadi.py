@@ -3,9 +3,14 @@
 the residuals, the initial residuals and the attributes given by expressions,
 evaluated at random points with the ONNX reference implementation.
 
-CasADi reads the legacy form only. Each folder is therefore copied to a
-temporary folder with the directory of the layered standard under the legacy
-name, extra/org.lacemodelica.ls-onnx-serialization, and CasADi imports the copy.
+CasADi reads the legacy form only: the directory
+extra/org.lacemodelica.ls-onnx-serialization, with the binding by the names of
+the tensors. Each folder is therefore copied to a temporary folder with the
+directory of the layered standard under the legacy name and the Der nodes
+replaced by their expansion (expand_der.py); CasADi imports the copy. A folder
+is skipped if its tensor names are not those of the legacy form, or if it has
+symbolic dimensions: CasADi does not read a dimension that is a structural
+parameter.
 
 Usage: load_in_casadi.py folder...
 
@@ -22,7 +27,19 @@ import numpy as np
 import onnx
 import onnx.reference
 
-from check_ls_onnx import ATTRIBUTES, LEGACY_DIR, LS_DIR, read_manifest, read_variables
+from check_ls_onnx import (ATTRIBUTES, LEGACY_DIR, LS_DIR, binding_from_names, read_manifest,
+                           read_variables)
+from expand_der import expand_der
+
+
+def legacy_names(binding, graph, variables):
+    """The names say what the manifest says, as far as the legacy form goes."""
+    def entries(items):
+        return {(e, a["tensor"], a.get("valueReference")) for e, a in items}
+    legacy = binding_from_names(graph, variables, [])
+    return (entries(binding.inputs) == entries(legacy.inputs)
+            and entries(binding.outputs) <= entries(legacy.outputs))
+
 
 status = 0
 for folder in map(Path, sys.argv[1:]):
@@ -31,12 +48,24 @@ for folder in map(Path, sys.argv[1:]):
     variables = read_variables(ET.parse(folder / "modelDescription.xml").getroot(), problems)
     binding = read_manifest(ET.parse(folder / LS_DIR / "fmi-ls-manifest.xml").getroot(), problems)
     model = onnx.load(str(folder / LS_DIR / "model.onnx"))
+
+    if not legacy_names(binding, model.graph, variables):
+        print(f"{name}: skipped, the names of the tensors are not those of the legacy form")
+        continue
+    if binding.dimensions:
+        print(f"{name}: skipped, CasADi does not read a dimension that is a structural "
+              "parameter")
+        continue
+
+    # What CasADi can read: no Der
+    model = expand_der(model, binding.derivatives(variables))
     session = onnx.reference.ReferenceEvaluator(model)
 
     with tempfile.TemporaryDirectory() as tmp:
         legacy = Path(tmp) / name
         shutil.copytree(folder, legacy)
         (legacy / LS_DIR).rename(legacy / LEGACY_DIR)
+        onnx.save(model, str(legacy / LEGACY_DIR / "model.onnx"))
         dae = ca.DaeBuilder(name, str(legacy), {"explicit_equations": False})
 
     # The CasADi symbol of each graph input, in the order of the graph
@@ -62,9 +91,10 @@ for folder in map(Path, sys.argv[1:]):
                 problems.append(f"{a['tensor']}: not read by CasADi")
                 continue
             expressions[a["tensor"]] = residuals[element].pop(0)
-        elif element in ATTRIBUTES:
+        elif element in ATTRIBUTES or element == "Value":
             v = variables[a["valueReference"]].name
-            expressions[a["tensor"]] = dae.attribute_expr(element.lower(), v)
+            expressions[a["tensor"]] = dae.attribute_expr(
+                "start" if element == "Value" else element.lower(), v)
     function = ca.Function("f", symbols, [ca.vec(e) for e in expressions.values()])
 
     rng = np.random.default_rng(1)
@@ -78,7 +108,7 @@ for folder in map(Path, sys.argv[1:]):
         got = [got] if len(expressions) == 1 else got
         for tensor, value in zip(expressions, got):
             value = np.array(value).reshape(-1)
-            reference = np.broadcast_to(want[tensor], np.shape(want[tensor])).reshape(-1)
+            reference = np.asarray(want[tensor]).reshape(-1)
             if value.shape != reference.shape and value.size % max(reference.size, 1) == 0:
                 reference = np.resize(reference, value.shape)
             if value.shape != reference.shape or not np.allclose(value, reference, rtol=1e-12,
