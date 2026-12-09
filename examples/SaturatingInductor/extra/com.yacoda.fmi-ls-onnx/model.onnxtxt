@@ -1,0 +1,21 @@
+<
+   ir_version: 8,
+   opset_import: ["" : 18, "com.yacoda.fmi-ls-onnx" : 1],
+   producer_name: "fmi-ls-onnx examples",
+   producer_version: "0.2.0",
+   model_version: 1,
+   doc_string: "Symbolic representation of SaturatingInductor"
+>
+"SaturatingInductor" (double "L0", double "a", double "R", double "u", double "i", double "der(i)") => (double "eq[0]")
+<double "const_1.0" = {1.0}>
+{
+   "n1" = Mul ("i", "i")
+   "n2" = Mul ("a", "n1")
+   "n3" = Add ("const_1.0", "n2")
+   "n4" = Mul ("L0", "i")
+   "flux" = Div ("n4", "n3")
+   "n5" = com.yacoda.fmi_ls_onnx.Der ("flux")
+   "n6" = Mul ("R", "i")
+   "n7" = Sub ("u", "n6")
+   "eq[0]" = Sub ("n5", "n7")
+}

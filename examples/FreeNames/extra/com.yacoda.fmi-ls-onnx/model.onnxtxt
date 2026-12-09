@@ -1,0 +1,19 @@
+<
+   ir_version: 8,
+   opset_import: ["" : 18],
+   producer_name: "fmi-ls-onnx examples",
+   producer_version: "0.2.0",
+   model_version: 1,
+   doc_string: "Symbolic representation of FreeNames"
+>
+"FreeNames" (double "damping", double "state/0", double "state/1", double "rate/0", double "rate/1") => (double "kinematics", double "dynamics")
+<double "one" = {1.0}>
+{
+   "kinematics" = Sub ("rate/0", "state/1")
+   "square" = Mul ("state/0", "state/0")
+   "gap" = Sub ("one", "square")
+   "gain" = Mul ("damping", "gap")
+   "push" = Mul ("gain", "state/1")
+   "force" = Sub ("push", "state/0")
+   "dynamics" = Sub ("rate/1", "force")
+}

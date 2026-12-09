@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fmiModelDescription fmiVersion="3.0" modelName="SaturatingInductor" instantiationToken="{00000000-0000-0000-0000-000000000000}" description="An inductor whose inductance falls with the current: der(L0*i/(1 + a*i^2)) = u - R*i" generationTool="written by hand" variableNamingConvention="structured">
+    <ModelExchange modelIdentifier="SaturatingInductor"/>
+    <ModelVariables>
+        <Float64 name="L0" valueReference="1" description="Inductance at zero current" causality="parameter" variability="tunable" initial="exact" start="0.2"/>
+        <Float64 name="a" valueReference="2" description="Saturation coefficient" causality="parameter" variability="tunable" initial="exact" start="0.5"/>
+        <Float64 name="R" valueReference="3" description="Resistance" causality="parameter" variability="tunable" initial="exact" start="2.0"/>
+        <Float64 name="u" valueReference="4" description="Voltage" causality="input" variability="continuous" start="1.0"/>
+        <Float64 name="i" valueReference="5" description="Current" causality="local" variability="continuous" initial="exact" start="0.0"/>
+        <Float64 name="der(i)" valueReference="6" causality="local" variability="continuous" derivative="5"/>
+    </ModelVariables>
+    <ModelStructure>
+        <ContinuousStateDerivative valueReference="6"/>
+    </ModelStructure>
+</fmiModelDescription>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fmiModelDescription fmiVersion="3.0" modelName="Rod" instantiationToken="{00000000-0000-0000-0000-000000000000}" description="Heat conduction in a rod of n cells; n is a structural parameter and a symbolic dimension of the graph" generationTool="written by hand" variableNamingConvention="structured">
+    <ModelExchange modelIdentifier="Rod"/>
+    <ModelVariables>
+        <UInt64 name="n" valueReference="1" description="Number of cells" causality="structuralParameter" variability="fixed" initial="exact" start="3" min="2" max="1000"/>
+        <Float64 name="k" valueReference="2" description="Conduction coefficient" causality="parameter" variability="tunable" initial="exact" start="0.1"/>
+        <Float64 name="Tleft" valueReference="3" description="Temperature at the left end" causality="input" variability="continuous" start="350.0"/>
+        <Float64 name="T" valueReference="4" description="Temperatures of the cells" causality="local" variability="continuous" initial="exact" start="300.0 300.0 300.0">
+            <Dimension valueReference="1"/>
+        </Float64>
+        <Float64 name="der(T)" valueReference="5" causality="local" variability="continuous" derivative="4">
+            <Dimension valueReference="1"/>
+        </Float64>
+    </ModelVariables>
+    <ModelStructure>
+        <ContinuousStateDerivative valueReference="5"/>
+    </ModelStructure>
+</fmiModelDescription>

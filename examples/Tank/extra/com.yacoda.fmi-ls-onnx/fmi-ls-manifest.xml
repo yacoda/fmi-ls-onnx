@@ -2,7 +2,7 @@
 <fmiLayeredStandardManifest
     xmlns:fmi-ls="http://fmi-standard.org/fmi-ls-manifest"
     fmi-ls:fmi-ls-name="com.yacoda.fmi-ls-onnx"
-    fmi-ls:fmi-ls-version="0.1.0"
+    fmi-ls:fmi-ls-version="0.2.0"
     fmi-ls:fmi-ls-description="Layered standard for ONNX-serialized symbolic expressions in FMU">
     <Inputs>
         <Variable tensor="A" valueReference="1"/>
@@ -16,8 +16,8 @@
     </Inputs>
     <Outputs>
         <Residual tensor="eq[0]"/>
-        <Residual tensor="eq[1]"/>
-        <Start tensor="start[1]" valueReference="2"/>
+        <Residual tensor="eq[1]" solvedFor="7"/>
+        <Value tensor="start[1]" valueReference="2"/>
         <Max tensor="max[4]" valueReference="5"/>
     </Outputs>
 </fmiLayeredStandardManifest>

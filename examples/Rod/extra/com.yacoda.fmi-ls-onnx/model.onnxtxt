@@ -1,0 +1,35 @@
+<
+   ir_version: 8,
+   opset_import: ["" : 18],
+   producer_name: "fmi-ls-onnx examples",
+   producer_version: "0.2.0",
+   model_version: 1,
+   doc_string: "Symbolic representation of Rod"
+>
+"Rod" (double "k", double "Tleft", double["n"] "T", double["n"] "der(T)") => (double[?] "eq[0]", double "eq[1]", double "eq[2]")
+<int64[1] "from_0" = {0}, int64[1] "from_1" = {1}, int64[1] "from_2" = {2}, int64[1] "to_end_1" = {-1}, int64[1] "to_end_2" = {-2}, int64[1] "to_end" = {9223372036854775807}, int64[1] "axis_0" = {0}, int64 "first" = {0}, int64 "second" = {1}, int64 "last" = {-1}, int64 "last_but_one" = {-2}, double "const_2.0" = {2.0}>
+{
+   "T_left" = Slice ("T", "from_0", "to_end_2", "axis_0")
+   "T_mid" = Slice ("T", "from_1", "to_end_1", "axis_0")
+   "T_right" = Slice ("T", "from_2", "to_end", "axis_0")
+   "der_mid" = Slice ("der(T)", "from_1", "to_end_1", "axis_0")
+   "n1" = Mul ("const_2.0", "T_mid")
+   "n2" = Sub ("T_left", "n1")
+   "n3" = Add ("n2", "T_right")
+   "n4" = Mul ("k", "n3")
+   "eq[0]" = Sub ("der_mid", "n4")
+   "T_1" = Gather ("T", "first")
+   "T_2" = Gather ("T", "second")
+   "der_1" = Gather ("der(T)", "first")
+   "n5" = Mul ("const_2.0", "T_1")
+   "n6" = Sub ("Tleft", "n5")
+   "n7" = Add ("n6", "T_2")
+   "n8" = Mul ("k", "n7")
+   "eq[1]" = Sub ("der_1", "n8")
+   "T_n" = Gather ("T", "last")
+   "T_n1" = Gather ("T", "last_but_one")
+   "der_n" = Gather ("der(T)", "last")
+   "n9" = Sub ("T_n1", "T_n")
+   "n10" = Mul ("k", "n9")
+   "eq[2]" = Sub ("der_n", "n10")
+}

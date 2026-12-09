@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fmiLayeredStandardManifest
+    xmlns:fmi-ls="http://fmi-standard.org/fmi-ls-manifest"
+    fmi-ls:fmi-ls-name="com.yacoda.fmi-ls-onnx"
+    fmi-ls:fmi-ls-version="0.2.0"
+    fmi-ls:fmi-ls-description="Layered standard for ONNX-serialized symbolic expressions in FMU">
+    <Dimensions>
+        <Dimension name="n" valueReference="1"/>
+    </Dimensions>
+    <Inputs>
+        <Variable tensor="k" valueReference="2"/>
+        <Variable tensor="Tleft" valueReference="3"/>
+        <Variable tensor="T" valueReference="4"/>
+        <Variable tensor="der(T)" valueReference="5"/>
+    </Inputs>
+    <Outputs>
+        <Residual tensor="eq[0]"/>
+        <Residual tensor="eq[1]"/>
+        <Residual tensor="eq[2]"/>
+    </Outputs>
+</fmiLayeredStandardManifest>

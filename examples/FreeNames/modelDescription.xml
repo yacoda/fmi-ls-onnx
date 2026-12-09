@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fmiModelDescription fmiVersion="3.0" modelName="FreeNames" instantiationToken="{00000000-0000-0000-0000-000000000000}" description="A Van der Pol oscillator; the tensors of the graph have names of their own" generationTool="written by hand" variableNamingConvention="structured">
+    <ModelExchange modelIdentifier="FreeNames"/>
+    <ModelVariables>
+        <Float64 name="mu" valueReference="1" description="Damping" causality="parameter" variability="tunable" initial="exact" start="1.0"/>
+        <Float64 name="x" valueReference="2" causality="local" variability="continuous" initial="exact" start="2.0"/>
+        <Float64 name="v" valueReference="3" causality="local" variability="continuous" initial="exact" start="0.0"/>
+        <Float64 name="der(x)" valueReference="4" causality="local" variability="continuous" derivative="2"/>
+        <Float64 name="der(v)" valueReference="5" causality="local" variability="continuous" derivative="3"/>
+    </ModelVariables>
+    <ModelStructure>
+        <ContinuousStateDerivative valueReference="4"/>
+        <ContinuousStateDerivative valueReference="5"/>
+    </ModelStructure>
+</fmiModelDescription>

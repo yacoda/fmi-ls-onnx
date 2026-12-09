@@ -2,11 +2,11 @@
    ir_version: 8,
    opset_import: ["" : 18],
    producer_name: "fmi-ls-onnx examples",
-   producer_version: "0.1.0",
+   producer_version: "0.2.0",
    model_version: 1,
    doc_string: "Symbolic representation of DelayedFeedback"
 >
-"DelayedFeedback" (double "time", double "k", double "tau", double "x", double "y", double "der(x)", double "__delay_0") => (double "eq[0]", double "eq[1]", double "delay_expr[0]", double "delay_time[0]")
+"DelayedFeedback" (double "time", double "k", double "tau", double "x", double "y", double "der(x)", double "__delay_0") => (double "eq[0]", double "eq[1]", double "delay_expr[0]", double "delay_time[0]", double "delay_max[0]")
 <double "const_2.0" = {2.0}>
 {
    "n1" = Mul ("k", "__delay_0")
@@ -19,4 +19,5 @@
    "eq[1]" = Identity ("n6")
    "delay_expr[0]" = Identity ("x")
    "delay_time[0]" = Identity ("tau")
+   "delay_max[0]" = Identity ("tau")
 }
