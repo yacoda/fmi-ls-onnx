@@ -41,6 +41,7 @@ def legacy_names(binding, graph, variables):
             and entries(binding.outputs) <= entries(legacy.outputs))
 
 
+np.seterr(all="ignore")
 status = 0
 for folder in map(Path, sys.argv[1:]):
     name = folder.resolve().name

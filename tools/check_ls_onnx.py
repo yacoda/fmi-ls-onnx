@@ -13,7 +13,9 @@ Usage: check_ls_onnx.py [--legacy] [--no-evaluation] fmu-or-folder...
 
 The graph is evaluated with the ONNX reference implementation, after the Der
 nodes are replaced by their expansion (expand_der.py, with its limits: a model
-with a Der that it cannot expand is not evaluated, with a warning). A graph with
+with a Der that it cannot expand is not evaluated, with a warning). The bodies
+of Atan2 and Interp1 in the model are compared with the definition of the
+operators at points that cover their special cases (reference_functions.py). A graph with
 symbolic dimensions is evaluated for the start values of the structural
 parameters and for one other value of each.
 
@@ -31,9 +33,10 @@ import onnx
 import onnx.reference
 
 from expand_der import DerError, expand_der, has_der
+from reference_functions import SIGNATURES, function_problems, table_problems
 
 LS_NAME = "com.yacoda.fmi-ls-onnx"
-LS_VERSION = "0.2"
+LS_VERSION = "0.3"
 LS_DIR = "extra/" + LS_NAME
 LS_DOMAIN = LS_NAME
 LS_DOMAIN_VERSION = 1
@@ -195,8 +198,22 @@ def check_graph(model, errors):
     graph = model.graph
     functions = {(f.domain, f.name): f for f in model.functions}
     for f in model.functions:
-        if f.domain == "" or f.domain.startswith("ai.onnx") or f.domain == LS_DOMAIN:
+        if f.domain == "" or f.domain.startswith("ai.onnx"):
             errors.append(f"model.onnx: function {f.name} is in the reserved domain '{f.domain}'")
+        if f.domain == LS_DOMAIN:
+            # the body of an operator of the layered standard
+            if f.name not in SIGNATURES:
+                errors.append(f"model.onnx: {LS_DOMAIN} has no operator {f.name} that is a "
+                              "function")
+                continue
+            foreign = sorted({n.op_type for n in f.node
+                              if n.domain not in ("", "ai.onnx")
+                              or n.op_type not in CORE_OPERATORS})
+            if foreign:
+                errors.append(f"model.onnx: the body of {f.name} has {foreign}: only core "
+                              "operators of the default domain are allowed")
+            else:
+                errors.extend(f"model.onnx: {p}" for p in function_problems(f))
         if {o.domain: o.version for o in f.opset_import}.get("") != OPSET:
             errors.append(f"model.onnx: function {f.name} does not import operator set {OPSET} "
                           "of the default domain")
@@ -218,7 +235,19 @@ def check_graph(model, errors):
                         errors.append(f"model.onnx: Cast {where} to data type "
                                       f"{onnx.TensorProto.DataType.Name(to)}")
             elif n.domain == LS_DOMAIN:
-                if n.op_type != "Der":
+                if n.op_type in SIGNATURES:
+                    if (LS_DOMAIN, n.op_type) not in functions:
+                        errors.append(f"model.onnx: {n.op_type} {where} is used, but the model "
+                                      "has no function with its body")
+                    if n.op_type == "Interp1":
+                        given = {a.name: a.i for a in n.attribute}
+                        if (set(given) != {"interpolation", "extrapolation"}
+                                or given["interpolation"] not in (0, 1)
+                                or given["extrapolation"] not in (0, 1, 2)):
+                            errors.append(f"model.onnx: Interp1 {where} has the attributes "
+                                          f"{given}: expected interpolation 0 or 1 and "
+                                          "extrapolation 0, 1 or 2")
+                elif n.op_type != "Der":
                     errors.append(f"model.onnx: {LS_DOMAIN} has no operator {n.op_type}")
                 elif not top:
                     errors.append(f"model.onnx: Der {where}: only a node of the graph itself "
@@ -245,6 +274,15 @@ def check_graph(model, errors):
         if key not in checked:
             checked.add(key)
             check_nodes(f.node, f"in function {f.name}", [key], False)
+
+    constants = {i.name: onnx.numpy_helper.to_array(i) for i in graph.initializer}
+    for n in graph.node:
+        if n.domain == LS_DOMAIN and n.op_type == "Interp1" and len(n.input) == 3 \
+                and n.input[1] in constants and n.input[2] in constants:
+            given = {a.name: a.i for a in n.attribute}
+            for p in table_problems(constants[n.input[1]], constants[n.input[2]],
+                                    given.get("interpolation"), given.get("extrapolation")):
+                errors.append(f"model.onnx: Interp1 with the breakpoints '{n.input[1]}': {p}")
 
     initializers = {i.name for i in graph.initializer}
     for i in graph.initializer:
@@ -870,6 +908,14 @@ def evaluate(model, binding, roles, variables, errors, warnings):
         if n_residuals != n_unknowns:
             errors.append(f"{n_residuals} residual elements for {n_unknowns} unknowns "
                           f"(derivatives and algebraic variables){label}")
+        for n in graph.node:
+            if n.domain == LS_DOMAIN and n.op_type == "Interp1" and len(n.input) == 3 \
+                    and n.input[1] in points[0] and n.input[2] in points[0] and at_start:
+                given = {a.name: a.i for a in n.attribute}
+                for p in table_problems(points[0][n.input[1]], points[0][n.input[2]],
+                                        given.get("interpolation"), given.get("extrapolation")):
+                    errors.append(f"Interp1 with the breakpoints '{n.input[1]}', at the start "
+                                  f"values: {p}")
         for a in roles.delays:
             tau = float(results[0][a["delayTime"]])
             if tau < 0:
@@ -954,7 +1000,9 @@ def check(folder, legacy=False, evaluation=True):
     roles = check_binding(binding, model.graph, variables, errors)
     count_unknowns(binding, model.graph, roles, variables, errors)
     if evaluation and not errors:
-        evaluate(model, binding, roles, variables, errors, warnings)
+        # an operation outside its domain gives NaN or an infinity, without a message
+        with np.errstate(all="ignore"):
+            evaluate(model, binding, roles, variables, errors, warnings)
     return errors, warnings
 
 

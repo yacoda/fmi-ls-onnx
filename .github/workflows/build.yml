@@ -48,6 +48,9 @@ jobs:
       - name: The ONNX models are those of their text
         run: python3 tools/onnxtxt_to_onnx.py --check examples
 
+      - name: The reference bodies of Atan2 and Interp1 give the values of their definition
+        run: python3 tools/reference_functions.py
+
       - name: Check the rules of the layered standard
         run: python3 tools/check_ls_onnx.py examples/*
 

@@ -18,7 +18,7 @@ import onnx
 from check_ls_onnx import (LEGACY_DIR, LS_DIR, binding_from_names, read_variables,
                            write_manifest)
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 status = 0
 for folder in map(Path, sys.argv[1:]):

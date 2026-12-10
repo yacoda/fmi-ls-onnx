@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from check_ls_onnx import LEGACY_DIR, LEGACY_NAME, LS_DIR, check  # noqa: E402
 from expand_der import derivatives_of, expand_der  # noqa: E402
 from onnxtxt_to_onnx import read  # noqa: E402
+import reference_functions as rf  # noqa: E402
 
 EXAMPLES = sorted(p.name for p in (ROOT / "examples").iterdir() if p.is_dir())
 MANIFEST = LS_DIR + "/fmi-ls-manifest.xml"
@@ -54,7 +55,7 @@ def changed(tmp_path, example, file, old, new):
      "is given twice"),
     ("Arrays", MANIFEST, '<Nominal tensor="nominal[2]" valueReference="3"/>',
      '<Nominal tensor="nominal[2]" valueReference="4"/>', "has the dimensions"),
-    ("Tank", MANIFEST, 'fmi-ls-version="0.2.0"', 'fmi-ls-version="0.3.0"', "knows version 0.2"),
+    ("Tank", MANIFEST, 'fmi-ls-version="0.3.0"', 'fmi-ls-version="0.4.0"', "knows version 0.3"),
     # Value is for calculated parameters, Start for the other variables
     ("Tank", MANIFEST, '<Value tensor="start[1]" valueReference="2"/>',
      '<Start tensor="start[1]" valueReference="2"/>', "causality local or output"),
@@ -95,6 +96,13 @@ def changed(tmp_path, example, file, old, new):
      "operator set 2 of the domain"),
     ("SaturatingInductor", GRAPH, "fmi_ls_onnx.Der", "fmi_ls_onnx.Integral", "has no operator"),
     ("SaturatingInductor", GRAPH, ', "com.yacoda.fmi-ls-onnx" : 1', "", "not a valid ONNX model"),
+    # Atan2 and Interp1
+    ("TimeTable", GRAPH, ", extrapolation: int = 2", "", "has the attributes"),
+    ("TimeTable", GRAPH, "extrapolation: int = 2", "extrapolation: int = 3",
+     "has the attributes"),
+    ("TimeTable", GRAPH, "fmi_ls_onnx.Atan2", "fmi_ls_onnx.Atan3", "has no operator Atan3"),
+    ("TimeTable", MODEL_DESCRIPTION, 'start="0.0 1.0 1.0 3.0"', 'start="0.0 1.0 0.5 3.0"',
+     "the breakpoints do not increase"),
     # symbolic dimensions
     ("Rod", MANIFEST, '<Dimension name="n" valueReference="1"/>',
      '<Dimension name="m" valueReference="1"/>', "is not in <Dimensions>"),
@@ -175,3 +183,93 @@ def test_legacy_form(tmp_path):
         'in FMU"/>')
     errors, _ = check(folder, legacy=True)
     assert errors == []
+
+
+@pytest.mark.parametrize("name", sorted(rf.SIGNATURES))
+def test_reference_body(name):
+    """The reference bodies of Atan2 and Interp1 give the values of the definition:
+    np.arctan2, and the interpolation written out in numpy, for every combination
+    of the attributes, with repeated breakpoints and points outside the table."""
+    assert rf.function_problems(rf.reference_function(name)) == []
+
+
+@pytest.mark.parametrize("name, old, new", [
+    ("Interp1", "beyond = GreaterOrEqual (xp, b_last)", "beyond = Greater (xp, b_last)"),
+    ("Interp1", "reached = LessOrEqual (b_low, xp_column)", "reached = Less (b_low, xp_column)"),
+    ("Interp1", "whole_turns = Floor (turns)", "whole_turns = Ceil (turns)"),
+    ("Interp1", "low_end = Where (linear_outside, line_left, v_first)",
+     "low_end = Identity (v_first)"),
+    ("Atan2", "x_negative = Or (x_below, x_minus_zero)", "x_negative = Identity (x_below)"),
+    ("Atan2", "at_inf = Where (both_inf, quarter_pi, plain)", "at_inf = Identity (plain)"),
+])
+def test_wrong_body(tmp_path, name, old, new):
+    """A model whose body of an operator differs from the definition does not pass."""
+    text = (rf.FUNCTIONS / f"{name}.onnxtxt").read_text()
+    assert old in text
+    folder = tmp_path / "TimeTable"
+    shutil.copytree(ROOT / "examples" / "TimeTable", folder)
+    path = str(folder / LS_DIR / "model.onnx")
+    model = onnx.load(path)
+    for function in model.functions:
+        if function.name == name:
+            function.CopyFrom(onnx.parser.parse_function(text.replace(old, new)))
+    onnx.save(model, path)
+    errors, _ = check(folder)
+    assert any(f"function {name}" in e for e in errors), errors
+
+
+def test_missing_body(tmp_path):
+    folder = tmp_path / "TimeTable"
+    shutil.copytree(ROOT / "examples" / "TimeTable", folder)
+    path = str(folder / LS_DIR / "model.onnx")
+    model = onnx.load(path)
+    del model.functions[:]
+    onnx.save(model, path)
+    errors, _ = check(folder)
+    assert any("has no function with its body" in e for e in errors), errors
+
+
+def test_table_and_atan2_in_the_example():
+    """The example through the bodies in its model, against numpy: at breakpoints, at
+    the jump, between breakpoints and outside the table on both sides."""
+    folder = ROOT / "examples" / "TimeTable"
+    session = onnx.reference.ReferenceEvaluator(onnx.load(str(folder / LS_DIR / "model.onnx")))
+    tb, tv = np.array([0.0, 1.0, 1.0, 3.0]), np.array([0.0, 1.0, 2.0, 0.0])
+    rng = np.random.default_rng(3)
+    for time in (-7.5, -3.0, -0.25, 0.0, 0.5, 1.0, 1.75, 3.0, 3.5, 4.0, 10.25):
+        x, y = rng.uniform(-2, 2, 2)
+        point = {"time": time, "w": 0.5, "x": x, "y": y, "v": 0.0, "bearing": 0.0,
+                 "der(x)": 0.0, "der(y)": 0.0}
+        point = {k: np.float64(v) for k, v in point.items()}
+        with np.errstate(all="ignore"):
+            eq = session.run(None, {**point, "tb": tb, "tv": tv})
+        # eq[0] = v - interp1(time), eq[3] = bearing - atan2(y, x)
+        assert np.isclose(-eq[0], rf.interp1(time, tb, tv, 0, 2), rtol=1e-13, atol=1e-15)
+        assert np.isclose(-eq[3], np.arctan2(y, x), rtol=1e-13)
+    assert rf.interp1(1.0, tb, tv, 0, 2) == 2.0 and rf.interp1(4.0, tb, tv, 0, 2) == 2.0
+    assert rf.interp1(-0.25, tb, tv, 0, 2) == 0.25
+
+
+def test_der_through_the_function_operators():
+    """Der of Interp1 and of Atan2: the expansion through their bodies against a
+    central difference."""
+    model = read("""<ir_version: 8, opset_import: ["" : 18, "com.yacoda.fmi-ls-onnx" : 1]>
+g (double x, double dx, double y, double dy, double[4] b, double[4] v) => (double d1, double d2) {
+   f = com.yacoda.fmi_ls_onnx.Interp1 <interpolation: int = 0, extrapolation: int = 1> (x, b, v)
+   d1 = com.yacoda.fmi_ls_onnx.Der (f)
+   a = com.yacoda.fmi_ls_onnx.Atan2 (y, x)
+   d2 = com.yacoda.fmi_ls_onnx.Der (a)
+}""")
+    derivatives = {"x": "dx", "dx": None, "y": "dy", "dy": None, "b": 0.0, "v": 0.0}
+    expanded = onnx.reference.ReferenceEvaluator(expand_der(model, derivatives))
+    b, v = np.array([0.0, 1.0, 1.0, 3.0]), np.array([0.5, 1.0, 2.0, -2.5])
+    for x in (-1.0, 0.25, 2.0, 4.5):
+        y, dx, dy, h = 0.8, 1.3, -0.4, 1e-6
+        feeds = {"x": x, "dx": dx, "y": y, "dy": dy}
+        with np.errstate(all="ignore"):
+            d1, d2 = expanded.run(None, {**{k: np.float64(e) for k, e in feeds.items()},
+                                         "b": b, "v": v})
+        table = (rf.interp1(x + h * dx, b, v, 0, 1) - rf.interp1(x - h * dx, b, v, 0, 1)) / (2 * h)
+        angle = (np.arctan2(y + h * dy, x + h * dx) - np.arctan2(y - h * dy, x - h * dx)) / (2 * h)
+        assert np.isclose(d1, table, rtol=1e-7)
+        assert np.isclose(d2, angle, rtol=1e-7)

@@ -7,8 +7,9 @@ variable: the graph input that is bound to its derivative).
 Usage: expand_der.py fmu-folder output.onnx
 
 Limits: the argument of a Der is differentiated through the core operators
-except ReduceProd, ReduceMin and ReduceMax; not through If, Loop, Scan and
-local functions. Max, Min and Abs get the derivative of the operand that is
+except ReduceProd, ReduceMin and ReduceMax, and through local functions made of
+these, Atan2 and Interp1 among them, which are replaced by their bodies; not
+through If, Loop and Scan. Max, Min and Abs get the derivative of the operand that is
 selected (the first one where two are equal). Needs the Python package onnx.
 """
 import copy
@@ -17,6 +18,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import onnx
+import onnx.inliner
 from onnx import helper, numpy_helper
 import numpy as np
 
@@ -45,7 +47,9 @@ def expand_der(model, derivatives):
     time derivative, 1.0 for the time input, 0.0 for a parameter, or None if it
     has no derivative.
     """
-    model = copy.deepcopy(model)
+    # through the local functions: their bodies, in place of the calls
+    model = onnx.inliner.inline_local_functions(model) if model.functions \
+        else copy.deepcopy(model)
     graph = model.graph
     nodes = list(graph.node)
     del graph.node[:]
