@@ -1,0 +1,20 @@
+<
+   ir_version: 8,
+   opset_import: ["" : 18, "com.yacoda.fmi-ls-onnx" : 1],
+   producer_name: "fmi-ls-onnx examples",
+   producer_version: "0.3.0",
+   model_version: 1,
+   doc_string: "Symbolic representation of TimeTable"
+>
+"TimeTable" (double "time", double "w", double[4] "tb", double[4] "tv", double "x", double "y", double "v", double "bearing", double "der(x)", double "der(y)") => (double "eq[0]", double "eq[1]", double "eq[2]", double "eq[3]")
+{
+   "n1" = com.yacoda.fmi_ls_onnx.Interp1 <interpolation: int = 0, extrapolation: int = 2> ("time", "tb", "tv")
+   "eq[0]" = Sub ("v", "n1")
+   "n2" = Mul ("w", "v")
+   "n3" = Mul ("n2", "y")
+   "eq[1]" = Add ("der(x)", "n3")
+   "n4" = Mul ("n2", "x")
+   "eq[2]" = Sub ("der(y)", "n4")
+   "n5" = com.yacoda.fmi_ls_onnx.Atan2 ("y", "x")
+   "eq[3]" = Sub ("bearing", "n5")
+}

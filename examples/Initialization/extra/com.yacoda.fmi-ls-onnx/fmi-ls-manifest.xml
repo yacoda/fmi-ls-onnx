@@ -2,7 +2,7 @@
 <fmiLayeredStandardManifest
     xmlns:fmi-ls="http://fmi-standard.org/fmi-ls-manifest"
     fmi-ls:fmi-ls-name="com.yacoda.fmi-ls-onnx"
-    fmi-ls:fmi-ls-version="0.2.0"
+    fmi-ls:fmi-ls-version="0.3.0"
     fmi-ls:fmi-ls-description="Layered standard for ONNX-serialized symbolic expressions in FMU">
     <Inputs>
         <Variable tensor="k" valueReference="1"/>

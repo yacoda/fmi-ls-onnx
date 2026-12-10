@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fmiModelDescription fmiVersion="3.0" modelName="TimeTable" instantiationToken="{00000000-0000-0000-0000-000000000000}" description="A point that moves on a circle with a speed from a periodic table of time; its bearing is an atan2" generationTool="written by hand" variableNamingConvention="structured">
+    <ModelExchange modelIdentifier="TimeTable"/>
+    <ModelVariables>
+        <Float64 name="time" valueReference="0" causality="independent" variability="continuous"/>
+        <Float64 name="w" valueReference="1" description="Turn rate per unit of speed" causality="parameter" variability="tunable" initial="exact" start="0.5"/>
+        <Float64 name="tb" valueReference="2" description="Times of the table; the repeated time is a jump" causality="parameter" variability="tunable" initial="exact" start="0.0 1.0 1.0 3.0">
+            <Dimension start="4"/>
+        </Float64>
+        <Float64 name="tv" valueReference="3" description="Speeds of the table" causality="parameter" variability="tunable" initial="exact" start="0.0 1.0 2.0 0.0">
+            <Dimension start="4"/>
+        </Float64>
+        <Float64 name="x" valueReference="4" causality="local" variability="continuous" initial="exact" start="1.0"/>
+        <Float64 name="y" valueReference="5" causality="local" variability="continuous" initial="exact" start="0.0"/>
+        <Float64 name="v" valueReference="6" description="Speed" causality="local" variability="continuous"/>
+        <Float64 name="bearing" valueReference="7" causality="output" variability="continuous"/>
+        <Float64 name="der(x)" valueReference="8" causality="local" variability="continuous" derivative="4"/>
+        <Float64 name="der(y)" valueReference="9" causality="local" variability="continuous" derivative="5"/>
+    </ModelVariables>
+    <ModelStructure>
+        <Output valueReference="7"/>
+        <ContinuousStateDerivative valueReference="8"/>
+        <ContinuousStateDerivative valueReference="9"/>
+    </ModelStructure>
+</fmiModelDescription>
