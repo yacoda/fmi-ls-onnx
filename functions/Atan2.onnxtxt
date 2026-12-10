@@ -1,0 +1,46 @@
+<
+  domain: "com.yacoda.fmi-ls-onnx",
+  opset_import: ["" : 18]
+>
+Atan2 (y, x) => (angle)
+{
+   zero = Constant <value_float: float = 0.0> ()
+   zero_d = Cast <to: int = 11> (zero)
+   one = Constant <value_float: float = 1.0> ()
+   one_d = Cast <to: int = 11> (one)
+   inf = Div (one_d, zero_d)
+   four = Constant <value_float: float = 4.0> ()
+   four_d = Cast <to: int = 11> (four)
+   quarter_pi = Atan (one_d)
+   pi = Mul (four_d, quarter_pi)
+
+   x_below = Less (x, zero_d)
+   x_zero = Equal (x, zero_d)
+   x_inverse = Div (one_d, x)
+   x_inverse_below = Less (x_inverse, zero_d)
+   x_minus_zero = And (x_zero, x_inverse_below)
+   x_negative = Or (x_below, x_minus_zero)
+
+   y_below = Less (y, zero_d)
+   y_zero = Equal (y, zero_d)
+   y_inverse = Div (one_d, y)
+   y_inverse_below = Less (y_inverse, zero_d)
+   y_minus_zero = And (y_zero, y_inverse_below)
+   y_negative = Or (y_below, y_minus_zero)
+
+   x_abs = Abs (x)
+   y_abs = Abs (y)
+   ratio = Div (y_abs, x_abs)
+   plain = Atan (ratio)
+   x_inf = Equal (x_abs, inf)
+   y_inf = Equal (y_abs, inf)
+   both_inf = And (x_inf, y_inf)
+   both_zero = And (x_zero, y_zero)
+   at_inf = Where (both_inf, quarter_pi, plain)
+   first = Where (both_zero, zero_d, at_inf)
+
+   mirrored = Sub (pi, first)
+   upper = Where (x_negative, mirrored, first)
+   lower = Neg (upper)
+   angle = Where (y_negative, lower, upper)
+}

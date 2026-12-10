@@ -36,7 +36,7 @@ The names of the tensors are free:
 </Outputs>
 ```
 
-The graph uses a fixed set of ONNX operators without state, in double precision, and one operator of its own: `Der` in the domain `com.yacoda.fmi-ls-onnx`, the time derivative of an expression, which the importer expands by differentiation.
+The graph uses a fixed set of ONNX operators without state, in double precision, and three operators of its own in the domain `com.yacoda.fmi-ls-onnx`: `Der`, the time derivative of an expression, which the importer expands by differentiation, and `Atan2` and `Interp1` (table lookup), which come with a body of standard operators in the model, so that an importer can evaluate them without knowing them.
 Array sizes can be symbolic dimensions that the manifest ties to structural parameters.
 No function is added to the FMI API and nothing to the `modelDescription.xml`.
 The FMU can be a complete FMU, or a folder without binaries for importers that only want the equations.
@@ -56,13 +56,16 @@ The specification does not ask for this: it is there so that CasADi, which binds
 
 - `docs` -- the specification
 - `schema` -- the XML schema of the manifest
-- `examples` -- seven small models in extracted form; `model.onnxtxt` is the graph in ONNX's textual syntax, the source of `model.onnx`
+- `functions` -- the reference bodies of `Atan2` and `Interp1`, in ONNX's textual syntax
+- `examples` -- eight small models in extracted form; `model.onnxtxt` is the graph in ONNX's textual syntax, the source of `model.onnx`
   - `Tank`, `Initialization`, `Arrays`, `DelayedFeedback` -- value and attribute outputs, initial residuals, residuals solved for a variable, arrays, a delay
   - `FreeNames` -- tensor names that say nothing about the variables
   - `SaturatingInductor` -- `Der` of an expression
   - `Rod` -- a symbolic dimension tied to a structural parameter
+  - `TimeTable` -- `Interp1` with a periodic table that has a jump, and `Atan2`
 - `tools/check_ls_onnx.py` -- checks an FMU or a folder against the specification
 - `tools/expand_der.py` -- replaces the `Der` nodes of a graph by their expansion
+- `tools/reference_functions.py` -- the definition of `Atan2` and `Interp1` in numpy, and the comparison of a body with it
 - `tools/make_manifest.py` -- adds the directory of this layered standard, with its manifest, to a folder in the legacy form
 - `tools/onnxtxt_to_onnx.py` -- writes `model.onnx` from `model.onnxtxt`
 - `tools/load_in_casadi.py` -- imports a folder in CasADi, through a copy in the legacy form, and compares the result with the graph

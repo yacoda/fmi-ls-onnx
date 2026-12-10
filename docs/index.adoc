@@ -17,7 +17,7 @@ Joris Gillis
 :lsdae: https://github.com/modelica/fmi-ls-dae
 :paramattr: https://github.com/yacoda/fmi-ls-param-attr
 :ls-name: com.yacoda.fmi-ls-onnx
-:revnumber: 0.2.0
+:revnumber: 0.3.0
 
 [IMPORTANT]
 ====
@@ -44,7 +44,7 @@ With this layered standard an FMU carries the equations of its model as an {onnx
 
 * The graph evaluates the residuals of a differential-algebraic system of equations (DAE), the residuals of the initial equations, the values of calculated parameters, and the attributes of variables that depend on parameters, see <<mathematical-description>>.
 * The inputs and outputs of the graph are bound to the variables of the `modelDescription.xml` by value reference, in the manifest of the layered standard, see <<manifest>>. The names of the tensors in the graph are free.
-* The graph uses a fixed, small set of ONNX operators without state, and one operator of its own for the time derivative of an expression, so that an importer can map it to its own expressions, see <<onnx-model>>.
+* The graph uses a fixed, small set of ONNX operators without state, and a few operators of its own, for the time derivative of an expression, `atan2` and table lookup, so that an importer can map it to its own expressions, see <<onnx-model>>.
 * The layered standard adds two files in the `extra` directory. It adds no functions to the FMI API and nothing to the `modelDescription.xml`. An importer that does not know this layered standard is not affected by it.
 * The FMU can be a complete FMI 3.0 FMU, which then offers the same model as code and as equations, or a <<symbolic-only-fmu,symbolic-only FMU>> without code.
 * The layered standard is not specific to a modeling language.
@@ -367,7 +367,7 @@ The file `model.onnx` is an ONNX model, a `ModelProto` message in the binary pro
 * The model shall be valid ONNX: it passes the ONNX checker with shape inference (`onnx.checker.check_model(model, full_check=True)`).
 * The IR version shall be 8 or higher. A producer should use the lowest IR version that has what the model needs.
 * The model shall import version 18 of the default operator set, the domain `""`, and no other version of it.
-* A model with a <<der,`Der`>> node shall import version 1 of the operator set of the domain `{ls-name}`.
+* A model with a node of the domain `{ls-name}` shall import version 1 of the operator set of that domain.
 * The model shall be contained in the one file: no tensor is stored as external data.
 * The model shall have no training information and no sparse initializers.
 * An initializer is a constant. An input of the graph shall have no initializer.
@@ -491,7 +491,7 @@ For the variable `A` with `<Dimension start="2"/><Dimension start="3"/>` the inp
 A node of the graph is one of
 
 * an operator of the default domain from the following table, with the meaning of version 18 of the operator set,
-* the operator <<der,`Der`>> of the domain `{ls-name}`,
+* an operator of the domain `{ls-name}`: <<der,`Der`>>, <<atan2,`Atan2`>> or <<interp1,`Interp1`>>,
 * a call of a <<local-functions,local function>>.
 
 [cols="2,7",options="header"]
@@ -517,11 +517,15 @@ A node of the graph is one of
 |Time derivative
 |`Der` of the domain `{ls-name}`
 
+|Function operators
+|`Atan2` `Interp1` of the domain `{ls-name}`
+
 |Control flow
 |`If` `Loop` `Scan`
 |====
 
-All but the control flow operators form the _core_ operator set.
+The operators of the default domain except the control flow operators, and `Der`, form the _core_ operator set.
+The function operators come with a body of core operators in the model, see <<function-operators>>.
 The rules of ONNX hold for the operators of the default domain, such as broadcasting for the elementwise operators.
 
 * The shapes of all tensors in the graph follow from the shapes of the inputs: no shape depends on the value of an input of the graph.
@@ -602,12 +606,171 @@ A variable that the model does not differentiate elsewhere becomes a differentia
 In `der(m*v) = F` with `m = m0 - r*time`, both `m` and `v` are differentiated, the unknowns are `der(m)` and `der(v)`, and the second equation holds `m` without its derivative: the system has index 2, as the model has.
 ====
 
+[[function-operators]]
+=== Function operators
+
+`Atan2` and `Interp1` are operators of the domain `{ls-name}` that an importer can evaluate without knowing them.
+A model that uses one of them shall have a local function with the name of the operator in the domain `{ls-name}`, the _body_ of the operator.
+
+* The body has the inputs, the output and the attributes of the operator, without default values of attributes, and is made of core operators of the default domain. It imports version 18 of the default operator set.
+* The body gives the values of the definition of the operator, for all inputs for which the definition has a value.
+* The directory `functions` of this specification has a reference body for each operator, in the textual syntax of ONNX. A producer should use it as it is.
+* A function operator can be used wherever a call of a local function can: in the graph, in subgraphs and in local functions, and in the argument of a `Der`.
+
+An importer evaluates a function operator with an implementation of its own, or with the body, as a call of a local function.
+An importer that does neither refuses the model.
+Unlike `Der`, the function operators are not part of the core operator set.
+
+[NOTE]
+====
+An implementation of the importer's own can keep what the body loses: one node in place of dozens, a library routine for `atan2`, a search in the table.
+The reference bodies have no index that depends on a value: the body of `Interp1` evaluates every segment and selects with `Where`, so that an importer of symbolic expressions can take it as it is.
+====
+
+[[atan2]]
+=== The operator Atan2
+
+[cols="1,6"]
+|====
+|Domain
+|`{ls-name}`, version 1 of its operator set
+
+|Inputs
+|`y`, `x`: `DOUBLE` tensors
+
+|Output
+|`angle`: a `DOUBLE` tensor, with the shape that the broadcasting of ONNX gives for `y` and `x`
+
+|Attributes
+|none
+|====
+
+`angle` is, element by element, the angle of the point stem:[(x, y)] in stem:[[-\pi, \pi]]: the function `atan2(y, x)` of C, the `atan2` of Modelica and `atan(y, x)` of Julia.
+The results for zeros of either sign, for infinities and for NaN are those of IEC 60559, as in annex F of the C standard:
+
+[cols="3,3,3",options="header"]
+|====
+|stem:[y]
+|stem:[x]
+|`angle`
+
+|stem:[\pm 0]
+|stem:[+0], or stem:[x > 0]
+|stem:[\pm 0]
+
+|stem:[\pm 0]
+|stem:[-0], or stem:[x < 0]
+|stem:[\pm\pi]
+
+|stem:[y > 0]; stem:[y < 0]
+|stem:[\pm 0]
+|stem:[\pi/2]; stem:[-\pi/2]
+
+|stem:[\pm y], finite, stem:[y > 0]
+|stem:[+\infty]; stem:[-\infty]
+|stem:[\pm 0]; stem:[\pm\pi]
+
+|stem:[\pm\infty]
+|finite
+|stem:[\pm\pi/2]
+
+|stem:[\pm\infty]
+|stem:[+\infty]; stem:[-\infty]
+|stem:[\pm\pi/4]; stem:[\pm 3\pi/4]
+
+|NaN, or any
+|any, or NaN
+|NaN
+|====
+
+[[interp1]]
+=== The operator Interp1
+
+`Interp1` is the lookup in a table of one variable: a function that is given by its values at breakpoints.
+
+[cols="1,6"]
+|====
+|Domain
+|`{ls-name}`, version 1 of its operator set
+
+|Inputs
+|`x`: a `DOUBLE` tensor of any shape +
+`breakpoints`: a `DOUBLE` vector stem:[b_0, \ldots, b_{n-1}] +
+`values`: a `DOUBLE` vector stem:[v_0, \ldots, v_{n-1}]
+
+|Output
+|`y`: a `DOUBLE` tensor with the shape of `x`
+
+|Attributes
+|`interpolation`: integer, 0 (linear) or 1 (constant) +
+`extrapolation`: integer, 0 (hold), 1 (linear) or 2 (periodic) +
+A node shall give both.
+|====
+
+The breakpoints and the values are inputs of the node, not attributes: a table can be a constant of the graph or a parameter of the model.
+
+The table shall have at least two breakpoints, stem:[n \ge 2].
+The breakpoints shall not decrease, stem:[b_i \le b_{i+1}], and stem:[b_0 < b_{n-1}].
+A breakpoint can be repeated, stem:[b_i = b_{i+1}]: the function then has a jump there.
+With linear interpolation and linear extrapolation, the first and the last breakpoint shall not be repeated: stem:[b_0 < b_1] and stem:[b_{n-2} < b_{n-1}].
+For a table that breaks these rules the output has no defined value.
+
+Each element of `y` is stem:[f(x)] for the element stem:[x] of `x`.
+
+*Inside the table*, for stem:[b_0 \le x < b_{n-1}], let stem:[i] be the largest index with stem:[b_i \le x].
+Then stem:[b_i \le x < b_{i+1}], and
+
+[cols="2,5",options="header"]
+|====
+|`interpolation`
+|stem:[f(x)]
+
+|0, linear
+|stem:[v_i + (v_{i+1} - v_i) \, (x - b_i) / (b_{i+1} - b_i)]
+
+|1, constant
+|stem:[v_i]
+|====
+
+At the last breakpoint, stem:[f(b_{n-1}) = v_{n-1}].
+At a repeated breakpoint the largest index applies, so the value is the one to the right of the jump.
+
+*Outside the table*, for stem:[x < b_0] or stem:[x > b_{n-1}]:
+
+[cols="2,5",options="header"]
+|====
+|`extrapolation`
+|stem:[f(x)]
+
+|0, hold
+|stem:[v_0] for stem:[x < b_0], and stem:[v_{n-1}] for stem:[x > b_{n-1}].
+
+|1, linear
+|The function is continued with the slope that it has at the end. With linear interpolation that is the line of the first segment for stem:[x < b_0], stem:[v_0 + (v_1 - v_0)(x - b_0)/(b_1 - b_0)], and the line of the last segment for stem:[x > b_{n-1}], stem:[v_{n-2} + (v_{n-1} - v_{n-2})(x - b_{n-2})/(b_{n-1} - b_{n-2})]. With constant interpolation the slope is zero: the values are those of hold.
+
+|2, periodic
+|stem:[f(x')] with stem:[x' = x - P \lfloor (x - b_0)/P \rfloor], limited to stem:[[b_0, b_{n-1}]], where stem:[P = b_{n-1} - b_0] is the period. For an infinite stem:[x] the result is NaN.
+|====
+
+For stem:[x] NaN the result is NaN.
+
+[NOTE]
+====
+In terms of the Modelica Standard Library (`CombiTable1Ds`, `CombiTimeTable`): `interpolation` 0 and 1 are the smoothness `LinearSegments` and `ConstantSegments`; `extrapolation` 0, 1 and 2 are `HoldLastPoint`, `LastTwoPoints` and `Periodic`.
+In terms of DataInterpolations.jl: `LinearInterpolation` and `ConstantInterpolation` with `dir = :left`; the extrapolation types `Constant`, `Linear` and `Periodic`.
+====
+
+There is no value of `extrapolation` for an error outside the table, `NoExtrapolation` of the Modelica Standard Library and `ExtrapolationType.None`, the default, of DataInterpolations.jl.
+A producer that needs it writes an <<assertions,assertion output>> for stem:[b_0 \le x \le b_{n-1}], and any value of `extrapolation`.
+
+The derivative of `Interp1` in the argument of a <<der,`Der`>> is the derivative of stem:[f]: with respect to stem:[x] the slope of the segment, with rule 5 of `Der` at a breakpoint, and with respect to the values and the breakpoints what the formulas give.
+
 [[local-functions]]
 === Local functions
 
 A function of the model, for example a function with an algorithm, can be a local function of the ONNX model: a `FunctionProto` in `ModelProto.functions`.
 
-* The domain of a local function shall not be the default domain, shall not start with `ai.onnx` and shall not be `{ls-name}`.
+* The domain of a local function shall not be the default domain and shall not start with `ai.onnx`. In the domain `{ls-name}` the only local functions are the bodies of the <<function-operators,function operators>>.
 * A node with another domain than the default domain and `{ls-name}` shall be a call of a local function of the same model.
 * The body of a local function follows the rules of <<operators>>, without `Der`, and imports version 18 of the default operator set.
 * A local function shall not call itself, directly or through other functions.
@@ -776,7 +939,7 @@ The attribute `fmi-ls:fmi-ls-version` holds the full version.
 
 * An importer shall refuse a manifest with a major version that it does not know. As long as the major version is 0, the same holds for the minor version.
 * From major version 1 on, a higher minor version can add elements and attributes to the manifest, operators to the table of <<operators>>, and kinds of inputs and outputs. An importer shall refuse a model that uses what it does not know, and shall not skip it.
-* The operator set of the domain `{ls-name}` has a version of its own, an integer, as ONNX asks. It changes when the meaning of an operator of the domain changes.
+* The operator set of the domain `{ls-name}` has a version of its own, an integer, as ONNX asks. Version 1 has `Der`, `Atan2` and `Interp1`. The version changes when the meaning of an operator of the domain changes.
 
 == Conformance
 
@@ -803,6 +966,7 @@ An importer conforms if it
 . evaluates the outputs with the values that the ONNX reference implementation gives for the same inputs, up to rounding, with each `Der` replaced by its expansion,
 . gives the outputs their meaning: residuals, initial residuals and the initial conditions of <<initialization>>, values of calculated parameters, and attribute outputs with priority over the literals,
 . reads a model with symbolic dimensions at least for the start values of the structural parameters,
+. evaluates `Atan2` and `Interp1` with an implementation of its own that gives the values of their definition, or with their bodies in the model, or refuses a model with them,
 . refuses, with a message, a model with an operator, a local function, a delay or another feature that it does not support.
 
 Support for the control flow operators and for local functions is optional.
@@ -813,12 +977,13 @@ An importer may ignore `solvedFor`, `delayMax` and assertion outputs.
 === Validation
 
 An FMU is checked against this specification in these steps.
-The script `tools/check_ls_onnx.py` performs steps 2 to 9.
+The script `tools/check_ls_onnx.py` performs steps 2 to 10.
 
 . The `modelDescription.xml` is valid for the FMI 3.0 schema, and the manifest for `schema/fmi3LayeredStandardOnnxManifest.xsd`.
-. The three files exist. The manifest has the name of the layered standard and the version 0.2.
+. The three files exist. The manifest has the name of the layered standard and the version 0.3.
 . The ONNX model passes the ONNX checker with shape inference, and has the IR version, the operator sets and the data types of <<onnx-model>>.
 . Every node, also in subgraphs and local functions, is an operator of the table of <<operators>> or a call of a local function of the model, without recursion. A `Der` is a node of the graph itself.
+. Every `Atan2` and `Interp1` has its function in the model, with a body of core operators that gives the values of the definition at points that cover its special cases: zeros of both signs, infinities and NaN for `Atan2`; every combination of the attributes, breakpoints, repeated breakpoints, and points outside the range on both sides for `Interp1`. Every `Interp1` has both attributes. A table that is a constant, or an input of the graph at its start values, has breakpoints that increase.
 . Every input and output of the graph is named exactly once in the manifest, and every name in the manifest is an input or output of the graph. Every symbolic dimension is in `<Dimensions>`, with a structural parameter of type `UInt64`.
 . Every value reference is a variable of the `modelDescription.xml` whose type and dimensions fit the tensor, and that can have the output: a calculated parameter for `<Value>`, and so on, as in <<attributes>>. A variable of `solvedFor` is an unknown with the shape of the residual.
 . The value outputs, attribute outputs and largest delays depend on parameters only. Every bound calculated parameter has a value output, without cycles. The argument of every `Der` depends on no delay input, and on variables with a bound derivative only.
@@ -827,13 +992,13 @@ The script `tools/check_ls_onnx.py` performs steps 2 to 9.
 
 [NOTE]
 ====
-The limits of the script: it expands a `Der` whose argument is computed by core operators other than `ReduceProd`, `ReduceMin` and `ReduceMax`; a model with another `Der` is not evaluated, with a warning.
+The limits of the script: it expands a `Der` whose argument is computed by core operators other than `ReduceProd`, `ReduceMin` and `ReduceMax`, and by local functions made of these, the bodies of `Atan2` and `Interp1` among them; a model with another `Der` is not evaluated, with a warning.
 It cannot prove what holds for all inputs or all sizes: that a residual is solved for a variable, and that the graph holds for every size, are tested at random points and at two sizes.
 ====
 
 == Examples
 
-The directory `examples` holds seven symbolic-only FMUs in extracted form.
+The directory `examples` holds eight symbolic-only FMUs in extracted form.
 
 [cols="2,7",options="header"]
 |====
@@ -860,6 +1025,9 @@ The directory `examples` holds seven symbolic-only FMUs in extracted form.
 
 |`Rod`
 |A symbolic dimension, tied to a structural parameter, and an open dimension.
+
+|`TimeTable`
+|`Interp1` with a periodic table of time that has a jump, and `Atan2`.
 |====
 
 The names of the tensors in all examples but `FreeNames` are those of the <<legacy,legacy form>>, so that the importer of the legacy form reads a copy of them.
@@ -1012,6 +1180,37 @@ A rod of `n` cells, where `n` is a structural parameter with the start value 3, 
 The output `eq[0]` holds the equations of the inner cells. Its size is `n - 2`, an open dimension.
 With the two equations of the end cells there are `n` residual elements for the `n` unknowns `der(T)`, for every `n` from 2.
 
+=== TimeTable
+
+A point moves on a circle. Its speed `v` is a table of time with a jump at `time = 1`, repeated with the period 3, and its bearing is an `atan2`.
+
+[source,modelica]
+----
+model TimeTable
+  parameter Real w = 0.5;
+  parameter Real tb[4] = {0, 1, 1, 3}, tv[4] = {0, 1, 2, 0};
+  Real x(start = 1, fixed = true), y(start = 0, fixed = true), v;
+  output Real bearing;
+equation
+  v = interp1(time, tb, tv);  // linear segments, periodic
+  der(x) = -w*v*y;
+  der(y) = w*v*x;
+  bearing = atan2(y, x);
+end TimeTable;
+----
+
+[source]
+----
+   "n1" = com.yacoda.fmi-ls-onnx.Interp1 <interpolation: int = 0, extrapolation: int = 2> ("time", "tb", "tv")
+   "eq[0]" = Sub ("v", "n1")
+   ...
+   "n5" = com.yacoda.fmi-ls-onnx.Atan2 ("y", "x")
+   "eq[3]" = Sub ("bearing", "n5")
+----
+
+The model has the two local functions `Atan2` and `Interp1` of the domain `{ls-name}`, the reference bodies of `functions`.
+At `time = 1` the speed is 2, the value to the right of the jump, and at `time = 4`, one period later, it is 2 again.
+
 [appendix]
 [[legacy]]
 == Legacy form
@@ -1069,7 +1268,7 @@ The binding is given by the names of the tensors.
 |Numbered 0, 1, ... in the order of the outputs of the graph.
 |====
 
-The legacy form has no largest delay, no residuals solved for a variable, no symbolic dimensions tied to structural parameters and no `Der` of this layered standard.
+The legacy form has no largest delay, no residuals solved for a variable, no symbolic dimensions tied to structural parameters and no operators of the domain `{ls-name}`.
 
 An importer may accept the legacy form.
 It then takes the binding from the names of this table, and applies the other rules of this specification as far as the FMU follows them.
@@ -1134,11 +1333,13 @@ Differences of lacemodelica, in the folders of its test suite:
 . The message and the level of an assertion are in the `doc_string` of the output.
 
 The Rumoca target and MTKLsOnnx write no `Der` and static shapes only.
+No producer writes `Atan2` or `Interp1`.
 
 Differences of the CasADi importer:
 
 . It reads the <<legacy,legacy form>> only: it looks for the directory `org.lacemodelica.ls-onnx-serialization`, does not read the manifest, and takes the binding from the names.
 . It has no `Der`: it refuses a node of a domain that is not a local function.
+. It has no `Atan2` and `Interp1` of its own. It evaluates their bodies in the model, as it does for any local function.
 . It does not read a variable whose `<Dimension>` has a `valueReference`, and so no model with a symbolic dimension that is tied to a structural parameter.
 . It ignores assertion outputs, and any output with a name that it does not know, without a message.
 . With its option `explicit_equations` it recovers assignments `v = expression` from the form of a residual, which relies on the producer writing `lhs - rhs`. It does not read `solvedFor`. Without the option it uses the residuals as they are.
@@ -1150,6 +1351,8 @@ Differences of the CasADi importer:
 These are not in this version and are not open questions of it.
 
 * *Discrete variables and events.* A later version can add outputs for event indicators, inputs for the values before an event and outputs for the updates at an event.
+* *Smooth interpolation.* `Interp1` has linear and constant interpolation. Akima, monotone cubic and other splines are left out: the Modelica Standard Library and DataInterpolations.jl define them differently at the ends of the table.
+* *Tables of two variables.* An operator `Interp2` for bilinear interpolation, as `CombiTable2Ds` of the Modelica Standard Library has.
 * *Combination with FMI-LS-DAE and fmi-ls-param-attr.* In an FMU that has both, a `<Residual>` could carry the value reference of the residual variable of FMI-LS-DAE, and an attribute output and an attribute variable of the same attribute have to agree.
 
 [[open-questions]]
@@ -1166,4 +1369,8 @@ Each question has the options and the choice of this draft.
 . *Sizes that are not the value of a structural parameter.* A residual of `n - 2` elements has an open dimension in this draft: the importer learns the size by shape inference for a given `n`. The alternatives: an expression for the size in the manifest, or a structural parameter for every such size.
 . *Symbolic dimensions in importers.* This draft requires an importer to read a model with symbolic dimensions for the start values of the structural parameters, and leaves other values optional. Should other values be required?
 . *Calculated values of other variables.* A value output is for causality `calculatedParameter` only. FMI 3.0 also has local variables with variability `fixed` or `tunable`, which follow from parameters in the same way. In this draft they are unknowns of the system, with residuals. Should they have value outputs?
-. *More operators.* The table holds the operators of the default domain that are in use. Should `Mod`, `Clip`, `Erf` and others be added before a producer needs them, and should the domain `{ls-name}` get further operators that ONNX lacks, such as `Atan2`?
+. *More operators.* The table holds the operators of the default domain that are in use. Should `Mod`, `Clip`, `Erf` and others be added before a producer needs them?
+. *Attributes of `Interp1` without defaults.* The operator has the common choices in mind, linear interpolation and linear extrapolation, but a node shall give both attributes. A local function of IR version 8 cannot declare a default, and the ONNX reference implementation does not apply the defaults that IR version 9 can declare. The alternative: defaults `interpolation = 0` and `extrapolation = 1`, with IR version 9 for a model with `Interp1`.
+. *The version of the operator set.* `Atan2` and `Interp1` are added to version 1 of the operator set of `{ls-name}`, next to `Der`, while the layered standard is at major version 0. The alternative is version 2 for the set with the three operators, as ONNX does when it adds an operator.
+. *Tables with one breakpoint.* `Interp1` asks for two breakpoints. A table of one point is a constant for every choice of the attributes; allowing it would cost a case in every implementation.
+. *The body in every model.* A model with `Atan2` or `Interp1` carries the body, also where the importer has the operator itself. The alternative is to make the operators part of the core operator set, without bodies, as `Der` is.
