@@ -1,6 +1,6 @@
 <
    ir_version: 8,
-   opset_import: ["" : 18, "com.yacoda.fmi-ls-onnx" : 1],
+   opset_import: ["" : 18, "com.yacoda.fmi-ls-onnx" : 2],
    producer_name: "fmi-ls-onnx examples",
    producer_version: "0.3.0",
    model_version: 1,

@@ -123,7 +123,7 @@ def function_problems(function):
             [helper.make_tensor_value_info(n, TensorProto.DOUBLE, None) for n in names],
             [helper.make_tensor_value_info("out", TensorProto.DOUBLE, None)])
         model = helper.make_model(graph, functions=[function], ir_version=8, opset_imports=[
-            helper.make_opsetid("", 18), helper.make_opsetid(LS_DOMAIN, 1)])
+            helper.make_opsetid("", 18), helper.make_opsetid(LS_DOMAIN, 2)])
         feeds = {n: np.asarray(a, np.float64) for n, a in zip(names, inputs)}
         with warnings.catch_warnings(), np.errstate(all="ignore"):
             warnings.simplefilter("ignore")

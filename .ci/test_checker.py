@@ -92,10 +92,12 @@ def changed(tmp_path, example, file, old, new):
     # Der
     ("SaturatingInductor", MODEL_DESCRIPTION, ' derivative="5"', "",
      "no graph input is bound to the derivative"),
-    ("SaturatingInductor", GRAPH, '"com.yacoda.fmi-ls-onnx" : 1', '"com.yacoda.fmi-ls-onnx" : 2',
-     "operator set 2 of the domain"),
+    ("SaturatingInductor", GRAPH, '"com.yacoda.fmi-ls-onnx" : 2', '"com.yacoda.fmi-ls-onnx" : 3',
+     "operator set 3 of the domain"),
+    ("TimeTable", GRAPH, '"com.yacoda.fmi-ls-onnx" : 2', '"com.yacoda.fmi-ls-onnx" : 1',
+     "is not in operator set 1 of the domain"),
     ("SaturatingInductor", GRAPH, "fmi_ls_onnx.Der", "fmi_ls_onnx.Integral", "has no operator"),
-    ("SaturatingInductor", GRAPH, ', "com.yacoda.fmi-ls-onnx" : 1', "", "not a valid ONNX model"),
+    ("SaturatingInductor", GRAPH, ', "com.yacoda.fmi-ls-onnx" : 2', "", "not a valid ONNX model"),
     # Atan2 and Interp1
     ("TimeTable", GRAPH, ", extrapolation: int = 2", "", "has the attributes"),
     ("TimeTable", GRAPH, "extrapolation: int = 2", "extrapolation: int = 3",
@@ -253,7 +255,7 @@ def test_table_and_atan2_in_the_example():
 def test_der_through_the_function_operators():
     """Der of Interp1 and of Atan2: the expansion through their bodies against a
     central difference."""
-    model = read("""<ir_version: 8, opset_import: ["" : 18, "com.yacoda.fmi-ls-onnx" : 1]>
+    model = read("""<ir_version: 8, opset_import: ["" : 18, "com.yacoda.fmi-ls-onnx" : 2]>
 g (double x, double dx, double y, double dy, double[4] b, double[4] v) => (double d1, double d2) {
    f = com.yacoda.fmi_ls_onnx.Interp1 <interpolation: int = 0, extrapolation: int = 1> (x, b, v)
    d1 = com.yacoda.fmi_ls_onnx.Der (f)

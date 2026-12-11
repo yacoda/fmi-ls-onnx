@@ -367,7 +367,7 @@ The file `model.onnx` is an ONNX model, a `ModelProto` message in the binary pro
 * The model shall be valid ONNX: it passes the ONNX checker with shape inference (`onnx.checker.check_model(model, full_check=True)`).
 * The IR version shall be 8 or higher. A producer should use the lowest IR version that has what the model needs.
 * The model shall import version 18 of the default operator set, the domain `""`, and no other version of it.
-* A model with a node of the domain `{ls-name}` shall import version 1 of the operator set of that domain.
+* A model with a node of the domain `{ls-name}` shall import version 2 of the operator set of that domain. Version 1, from version 0.2.0 of this layered standard, has `Der` only; an importer should also read a model that imports version 1 and uses `Der` only.
 * The model shall be contained in the one file: no tensor is stored as external data.
 * The model shall have no training information and no sparse initializers.
 * An initializer is a constant. An input of the graph shall have no initializer.
@@ -546,7 +546,7 @@ None of the operators has state or draws random numbers: the outputs of the grap
 [cols="1,6"]
 |====
 |Domain
-|`{ls-name}`, version 1 of its operator set
+|`{ls-name}`, versions 1 and 2 of its operator set
 
 |Input
 |`X`: a `DOUBLE` tensor, the _argument_
@@ -633,7 +633,7 @@ The reference bodies have no index that depends on a value: the body of `Interp1
 [cols="1,6"]
 |====
 |Domain
-|`{ls-name}`, version 1 of its operator set
+|`{ls-name}`, version 2 of its operator set
 
 |Inputs
 |`y`, `x`: `DOUBLE` tensors
@@ -691,7 +691,7 @@ The results for zeros of either sign, for infinities and for NaN are those of IE
 [cols="1,6"]
 |====
 |Domain
-|`{ls-name}`, version 1 of its operator set
+|`{ls-name}`, version 2 of its operator set
 
 |Inputs
 |`x`: a `DOUBLE` tensor of any shape +
@@ -939,7 +939,7 @@ The attribute `fmi-ls:fmi-ls-version` holds the full version.
 
 * An importer shall refuse a manifest with a major version that it does not know. As long as the major version is 0, the same holds for the minor version.
 * From major version 1 on, a higher minor version can add elements and attributes to the manifest, operators to the table of <<operators>>, and kinds of inputs and outputs. An importer shall refuse a model that uses what it does not know, and shall not skip it.
-* The operator set of the domain `{ls-name}` has a version of its own, an integer, as ONNX asks. Version 1 has `Der`, `Atan2` and `Interp1`. The version changes when the meaning of an operator of the domain changes.
+* The operator set of the domain `{ls-name}` has a version of its own, an integer, as ONNX asks. Version 1 (layered standard 0.2.0) has `Der`; version 2 (0.3.0) adds `Atan2` and `Interp1`. The version changes when an operator is added to the domain or the meaning of one changes.
 
 == Conformance
 
@@ -1371,6 +1371,5 @@ Each question has the options and the choice of this draft.
 . *Calculated values of other variables.* A value output is for causality `calculatedParameter` only. FMI 3.0 also has local variables with variability `fixed` or `tunable`, which follow from parameters in the same way. In this draft they are unknowns of the system, with residuals. Should they have value outputs?
 . *More operators.* The table holds the operators of the default domain that are in use. Should `Mod`, `Clip`, `Erf` and others be added before a producer needs them?
 . *Attributes of `Interp1` without defaults.* The operator has the common choices in mind, linear interpolation and linear extrapolation, but a node shall give both attributes. A local function of IR version 8 cannot declare a default, and the ONNX reference implementation does not apply the defaults that IR version 9 can declare. The alternative: defaults `interpolation = 0` and `extrapolation = 1`, with IR version 9 for a model with `Interp1`.
-. *The version of the operator set.* `Atan2` and `Interp1` are added to version 1 of the operator set of `{ls-name}`, next to `Der`, while the layered standard is at major version 0. The alternative is version 2 for the set with the three operators, as ONNX does when it adds an operator.
 . *Tables with one breakpoint.* `Interp1` asks for two breakpoints. A table of one point is a constant for every choice of the attributes; allowing it would cost a case in every implementation.
 . *The body in every model.* A model with `Atan2` or `Interp1` carries the body, also where the importer has the operator itself. The alternative is to make the operators part of the core operator set, without bodies, as `Der` is.

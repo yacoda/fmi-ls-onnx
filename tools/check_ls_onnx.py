@@ -39,7 +39,9 @@ LS_NAME = "com.yacoda.fmi-ls-onnx"
 LS_VERSION = "0.3"
 LS_DIR = "extra/" + LS_NAME
 LS_DOMAIN = LS_NAME
-LS_DOMAIN_VERSION = 1
+LS_DOMAIN_VERSION = 2
+# Version 1 of the domain has Der only (layered standard 0.2.0).
+LS_DOMAIN_VERSIONS = {1: {"Der"}, 2: {"Der", "Atan2", "Interp1"}}
 LEGACY_NAME = "org.lacemodelica.ls-onnx-serialization"
 LEGACY_DIR = "extra/" + LEGACY_NAME
 LS_NAMESPACE = "{http://fmi-standard.org/fmi-ls-manifest}"
@@ -189,9 +191,15 @@ def check_graph(model, errors):
     if opsets.get("", opsets.get("ai.onnx")) != OPSET:
         errors.append(f"model.onnx: operator set {opsets.get('')} of the default domain, "
                       f"{OPSET} is required")
-    if opsets.get(LS_DOMAIN, LS_DOMAIN_VERSION) != LS_DOMAIN_VERSION:
+    ls_version = opsets.get(LS_DOMAIN, LS_DOMAIN_VERSION)
+    if ls_version not in LS_DOMAIN_VERSIONS:
         errors.append(f"model.onnx: operator set {opsets[LS_DOMAIN]} of the domain {LS_DOMAIN}, "
                       f"{LS_DOMAIN_VERSION} is required")
+    else:
+        for op in sorted({n.op_type for n in model.graph.node if n.domain == LS_DOMAIN}
+                         - LS_DOMAIN_VERSIONS[ls_version]):
+            errors.append(f"model.onnx: {op} is not in operator set {ls_version} of the domain "
+                          f"{LS_DOMAIN}, {LS_DOMAIN_VERSION} is required")
     if model.training_info:
         errors.append("model.onnx: has training information")
 
